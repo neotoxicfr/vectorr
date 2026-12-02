@@ -12,6 +12,7 @@
 //!   high-contrast ones (lines, text strokes).
 
 use crate::palette::{Feat, fdist2, nearest};
+use crate::tune::tune;
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -67,7 +68,12 @@ fn initial_labels(
         })
         .collect();
     let tau2 = tau * tau;
-    let sharp2 = (2.0 * tau).max(0.1).powi(2);
+    let sharp2 = (tune("seg.sharp", 2.0) as f32 * tau).max(0.1).powi(2);
+    let pure2 = tau2 * tune("seg.pure", 1.0) as f32;
+    let weak = tune("seg.weak_pair", 3.0) as f32;
+    let accept = tune("seg.accept", 0.5) as f32;
+    let own_max = tune("seg.own_max", 0.97) as f32;
+    let sharp_pen = tune("seg.sharp_pen", 3.0) as f32;
     let res: Vec<(u16, f32, u16)> = (0..f.len())
         .into_par_iter()
         .map(|i| {
@@ -95,7 +101,7 @@ fn initial_labels(
                         n += 1;
                         n - 1
                     });
-                    pure[k] |= d < tau2;
+                    pure[k] |= d < pure2;
                 }
             }
             let v = &f[i];
@@ -121,7 +127,11 @@ fn initial_labels(
             };
             for a in 0..n {
                 for b in a + 1..n {
-                    try_pair(cand[a], cand[b], if pure[a] && pure[b] { 1.0 } else { 3.0 });
+                    try_pair(
+                        cand[a],
+                        cand[b],
+                        if pure[a] && pure[b] { 1.0 } else { weak },
+                    );
                 }
             }
             // A faint thin line may have no pixel nearest to its own colour within the 3×3
@@ -138,12 +148,12 @@ fn initial_labels(
             if sharp {
                 for k in 0..pal.len() as u16 {
                     if !cand[..n].contains(&k) {
-                        try_pair(lab, k, 3.0);
+                        try_pair(lab, k, sharp_pen);
                     }
                 }
             }
             // Accept a blend only if it explains the pixel clearly better than one colour.
-            if best.3 != NO_PARTNER && best.0 < d1 * 0.5 && best.2 < 0.97 {
+            if best.3 != NO_PARTNER && best.0 < d1 * accept && best.2 < own_max {
                 (best.1, best.2, best.3)
             } else {
                 (lab, 1.0, NO_PARTNER)

@@ -12,6 +12,7 @@
 use crate::doc::Prim;
 use crate::segment::{NO_PARTNER, Seg};
 use crate::topo::{Curve, OUT, Topo};
+use crate::tune::tune;
 use kurbo::simplify::SimplifyBezPath;
 use kurbo::{BezPath, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Shape as _, Vec2};
 use rayon::prelude::*;
@@ -166,7 +167,7 @@ fn samples(c: &Curve, seg: &Seg, o: &FitOpts) -> (Vec<Point>, Vec<bool>, bool) {
         let straight = |p: &[Point]| -> Option<(Point, Vec2)> {
             let (q, d) = line_fit(p)?;
             p.iter()
-                .all(|&x| d.cross(x - q).abs() <= 0.35)
+                .all(|&x| d.cross(x - q).abs() <= tune("fit.corner_line", 0.35))
                 .then_some((q, d))
         };
         let score: Vec<f64> = (0..m)
@@ -837,7 +838,12 @@ pub fn fit_all(topo: &Topo, seg: &Seg, o: &FitOpts) -> Fitted {
 
 fn fit_curve(c: &Curve, seg: &Seg, o: &FitOpts) -> (Vec<PathSeg>, Option<Prim>) {
     let (mut pts, corner, aa) = samples(c, seg, o);
-    let iters = ((if aa { 1.0 } else { 4.0 }) * o.smooth).round() as usize;
+    let iters = ((if aa {
+        tune("fit.taubin_aa", 1.0)
+    } else {
+        tune("fit.taubin_alias", 4.0)
+    }) * o.smooth)
+        .round() as usize;
     let border = c.left == OUT || c.right == OUT;
     let mut out = Vec::new();
     let m = pts.len();
@@ -1021,6 +1027,22 @@ pub fn loop_path(path: &mut BezPath, parts: &[(u32, bool)], fitted: &[Vec<PathSe
 mod tests {
     use super::*;
     use kurbo::ParamCurveArclen;
+
+    /// A short zigzag of samples (photo_synth with a slightly finer palette) on which kurbo's
+    /// curve fitting never returned (`vendor/kurbo`, patched `solve_itp_fallible`).
+    #[test]
+    fn short_zigzag_fit_terminates() {
+        let p = [
+            Point::new(172.5, 233.0),
+            Point::new(173.06659816764295, 232.5),
+            Point::new(172.40782031595708, 232.0),
+            Point::new(171.55763098172844, 231.5),
+            Point::new(172.0, 231.0),
+        ];
+        let mut out = Vec::new();
+        fit_run(&p, 0.5477225575051662, &mut out);
+        assert!(!out.is_empty());
+    }
 
     fn ring(c: Point, rx: f64, ry: f64, rot: f64, n: usize, noise: f64) -> Vec<Point> {
         (0..n)

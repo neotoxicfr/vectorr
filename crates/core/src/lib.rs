@@ -5,6 +5,7 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod centerline;
+pub mod classify;
 pub mod color;
 pub mod complete;
 pub mod decode;
@@ -21,6 +22,7 @@ pub mod render;
 pub mod segment;
 pub mod snap;
 pub mod topo;
+pub mod tune;
 
 pub use decode::decode;
 pub use doc::{Paint, Prim, Shape, Stats, Stop, Stroke, VectorDoc};

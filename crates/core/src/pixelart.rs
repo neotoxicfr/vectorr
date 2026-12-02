@@ -902,12 +902,252 @@ fn add(out: &mut Vec<PathSeg>, segs: &[PathSeg], rev: bool) {
     }
 }
 
-/// Vectorises a pixel-art sprite at its native resolution (one source pixel = one cell).
+/// Two colours count as different for the grid search when their RGBA differ by more than
+/// this in sum (absorbs light compression noise).
+const GRID_DIFF: u32 = 24;
+
+fn differ(a: [u8; 4], b: [u8; 4]) -> bool {
+    (0..4).map(|k| a[k].abs_diff(b[k]) as u32).sum::<u32>() > GRID_DIFF
+}
+
+/// Block grid of a sprite enlarged by an integer factor (nearest neighbour): `(k, x0, y0)`,
+/// blocks of k×k pixels starting at `x0 + i·k`, `y0 + j·k` (`x0, y0` ∈ (−k, 0]: a block cut by
+/// the image border starts outside). `None` when the image is not such an enlargement.
+///
+/// Every colour change along rows and columns must fall on block boundaries: k is the largest
+/// factor (≤ 64) for which 99 % of the changes share one offset on each axis; the image must
+/// then be reproduced by its block colours (98 % of the pixels).
+pub fn upscale_grid(src: &Raster) -> Option<(usize, isize, isize)> {
+    upscale_grid_keys(src, &keys(src))
+}
+
+/// Cell colours ([`key`]) of every pixel.
+pub(crate) fn keys(src: &Raster) -> Vec<[u8; 4]> {
+    src.px.par_iter().map(|&p| key(p)).collect()
+}
+
+/// [`upscale_grid`] with the cell colours already computed.
+pub(crate) fn upscale_grid_keys(src: &Raster, keys: &[[u8; 4]]) -> Option<(usize, isize, isize)> {
+    let (w, h) = (src.w as usize, src.h as usize);
+    let mut hx = vec![0u32; w];
+    let mut hy = vec![0u32; h];
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if x > 0 && differ(keys[i], keys[i - 1]) {
+                hx[x] += 1;
+            }
+            if y > 0 && differ(keys[i], keys[i - w]) {
+                hy[y] += 1;
+            }
+        }
+    }
+    let (tx, ty) = (hx.iter().sum::<u32>(), hy.iter().sum::<u32>());
+    if tx + ty < 8 {
+        return None;
+    }
+    // Best offset of axis histogram `hist` for factor k, and whether it holds 99 % of changes.
+    let offset = |hist: &[u32], total: u32, k: usize| -> Option<usize> {
+        if total == 0 {
+            return Some(0);
+        }
+        let mut per = vec![0u32; k];
+        for (x, &c) in hist.iter().enumerate() {
+            per[x % k] += c;
+        }
+        let (o, &best) = per.iter().enumerate().max_by_key(|p| p.1)?;
+        (best as f64 >= 0.99 * total as f64).then_some(o)
+    };
+    let kmax = 64.min(w.min(h) / 2);
+    let (k, ox, oy) = (2..=kmax)
+        .rev()
+        .find_map(|k| Some((k, offset(&hx, tx, k)?, offset(&hy, ty, k)?)))?;
+    // A drawing made of a few large blocks (a square, two bars) fits a coarse grid by chance:
+    // an enlarged sprite has boundaries at three positions or more on each axis that has any,
+    // and some detail one block wide.
+    let lines = |hist: &[u32], o: usize| -> Vec<usize> {
+        (0..hist.len())
+            .filter(|&x| hist[x] > 0 && x % k == o)
+            .collect()
+    };
+    let (lx, ly) = (lines(&hx, ox), lines(&hy, oy));
+    let one_block = |l: &[usize]| l.windows(2).any(|p| p[1] - p[0] == k);
+    if (tx > 0 && lx.len() < 3) || (ty > 0 && ly.len() < 3) || !(one_block(&lx) || one_block(&ly)) {
+        return None;
+    }
+    let x0 = if ox == 0 { 0 } else { ox as isize - k as isize };
+    let y0 = if oy == 0 { 0 } else { oy as isize - k as isize };
+    let small = downsample(src, k, x0, y0);
+    let good = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let cx = ((x as isize - x0) / k as isize) as u32;
+            let cy = ((y as isize - y0) / k as isize) as u32;
+            !differ(keys[y * w + x], key(small.at(cx, cy)))
+        })
+        .count();
+    (good as f64 >= 0.98 * (w * h) as f64).then_some((k, x0, y0))
+}
+
+/// One pixel per block: the centre of the block's visible part.
+fn downsample(src: &Raster, k: usize, x0: isize, y0: isize) -> Raster {
+    let (w, h) = (src.w as isize, src.h as isize);
+    let k = k as isize;
+    let (nw, nh) = ((w - x0 + k - 1) / k, (h - y0 + k - 1) / k);
+    let centre = |c: isize, o: isize, n: isize| -> u32 {
+        let (a, b) = ((o + c * k).max(0), (o + (c + 1) * k).min(n));
+        ((a + b - 1) / 2) as u32
+    };
+    let mut px = Vec::with_capacity((nw * nh) as usize);
+    for cy in 0..nh {
+        for cx in 0..nw {
+            px.push(src.at(centre(cx, x0, w), centre(cy, y0, h)));
+        }
+    }
+    Raster {
+        w: nw as u32,
+        h: nh as u32,
+        px,
+    }
+}
+
+/// Vectorises a pixel-art sprite: one cell per source pixel, or per block when the image is an
+/// integer enlargement of a sprite ([`upscale_grid`]); the result keeps source coordinates.
 ///
 /// `s.smoothness` bounds how far the curve control points may move (0 = plain B-splines of the
 /// cell outlines); `s.corners` sets how long the straight runs around a 90° turn must be for it to
 /// stay sharp. Colours are kept exactly (no palette reduction); transparent cells are not drawn.
 pub fn vectorize(src: &Raster, s: &Settings) -> Result<VectorDoc, Error> {
+    let Some((k, x0, y0)) = upscale_grid(src) else {
+        return vectorize_cells(src, s);
+    };
+    let t0 = Instant::now();
+    let mut doc = vectorize_cells(&downsample(src, k, x0, y0), s)?;
+    let a = kurbo::Affine::translate((x0 as f64, y0 as f64)) * kurbo::Affine::scale(k as f64);
+    // Blocks cut by the image border are traced whole: bring their outer side back onto the
+    // border (outlines meet the border along straight cell sides, so clamping is exact there).
+    let clamp = |p: Point| {
+        let p = a * p;
+        Point::new(p.x.clamp(0.0, src.w as f64), p.y.clamp(0.0, src.h as f64))
+    };
+    for sh in &mut doc.shapes {
+        for el in sh.path.elements_mut() {
+            *el = match *el {
+                kurbo::PathEl::MoveTo(p) => kurbo::PathEl::MoveTo(clamp(p)),
+                kurbo::PathEl::LineTo(p) => kurbo::PathEl::LineTo(clamp(p)),
+                kurbo::PathEl::QuadTo(p, q) => kurbo::PathEl::QuadTo(clamp(p), clamp(q)),
+                kurbo::PathEl::CurveTo(p, q, r) => {
+                    kurbo::PathEl::CurveTo(clamp(p), clamp(q), clamp(r))
+                }
+                kurbo::PathEl::ClosePath => kurbo::PathEl::ClosePath,
+            };
+        }
+    }
+    doc.w = src.w;
+    doc.h = src.h;
+    doc.stats.millis = t0.elapsed().as_millis() as u64;
+    Ok(doc)
+}
+
+/// "Sharp pixels": every region of one colour is its exact outline on the pixel grid (straight
+/// lines between the turns), so the render matches the source pixel for pixel.
+fn vectorize_sharp(src: &Raster, keys: &[[u8; 4]]) -> VectorDoc {
+    let (w, h) = (src.w as usize, src.h as usize);
+    let mut index: HashMap<[u8; 4], u16> = HashMap::new();
+    let mut colours: Vec<[u8; 4]> = Vec::new();
+    let label: Vec<u16> = keys
+        .iter()
+        .map(|&k| {
+            *index.entry(k).or_insert_with(|| {
+                colours.push(k);
+                (colours.len() - 1) as u16
+            })
+        })
+        .collect();
+    // Lightness only breaks ties at diagonal pairs of pixels (darker joined first).
+    let pal: Vec<crate::palette::Feat> = colours
+        .iter()
+        .map(|c| {
+            let l = (c[0] as f32 * 0.3 + c[1] as f32 * 0.59 + c[2] as f32 * 0.11) / 255.0;
+            [l, 0.0, 0.0, 1.0]
+        })
+        .collect();
+    let (region, nreg, diag) = crate::segment::regions_of(&label, w, h, &pal);
+    let topo = crate::topo::build(&region, nreg, w, h, &diag);
+    let segs: Vec<Vec<PathSeg>> = topo
+        .curves
+        .par_iter()
+        .map(|c| {
+            let mut v: Vec<Point> = c
+                .pts
+                .iter()
+                .map(|&(x, y)| Point::new(x as f64, y as f64))
+                .collect();
+            let turn = |a: Point, b: Point, c: Point| (b - a).cross(c - b).abs() > 1e-9;
+            if c.closed {
+                // Start on a corner so that no side is split in two.
+                let n = v.len();
+                if let Some(s) = (0..n).find(|&i| turn(v[(i + n - 1) % n], v[i], v[(i + 1) % n])) {
+                    v.rotate_left(s);
+                }
+                v.push(v[0]);
+            }
+            let mut keep = vec![v[0]];
+            for i in 1..v.len() - 1 {
+                if turn(v[i - 1], v[i], v[i + 1]) {
+                    keep.push(v[i]);
+                }
+            }
+            keep.push(v[v.len() - 1]);
+            keep.windows(2)
+                .map(|p| PathSeg::Line(Line::new(p[0], p[1])))
+                .collect()
+        })
+        .collect();
+    let mut area = vec![0usize; nreg];
+    let mut reg_label = vec![0u16; nreg];
+    for (i, &r) in region.iter().enumerate() {
+        area[r as usize] += 1;
+        reg_label[r as usize] = label[i];
+    }
+    let mut order: Vec<usize> = (0..nreg)
+        .filter(|&r| colours[reg_label[r] as usize][3] != 0)
+        .collect();
+    order.sort_by_key(|&r| std::cmp::Reverse(area[r]));
+    let mut doc = VectorDoc {
+        w: src.w,
+        h: src.h,
+        ..Default::default()
+    };
+    doc.shapes = order
+        .iter()
+        .map(|&r| {
+            let mut path = BezPath::new();
+            for lp in &topo.regions[r].loops {
+                crate::fit::loop_path(&mut path, &lp.parts, &segs);
+            }
+            Shape {
+                path,
+                fill: Some(Paint::Solid(colours[reg_label[r] as usize])),
+                stroke: None,
+                prim: None,
+                cut: None,
+            }
+        })
+        .collect();
+    let mut per_colour = vec![0usize; colours.len()];
+    for (&l, &k) in label.iter().zip(keys) {
+        if k[3] != 0 {
+            per_colour[l as usize] += 1;
+        }
+    }
+    let mut pal_order: Vec<usize> = (0..colours.len()).filter(|&c| per_colour[c] > 0).collect();
+    pal_order.sort_by_key(|&c| (std::cmp::Reverse(per_colour[c]), colours[c]));
+    doc.palette = pal_order.into_iter().map(|c| colours[c]).collect();
+    doc
+}
+
+fn vectorize_cells(src: &Raster, s: &Settings) -> Result<VectorDoc, Error> {
     let t0 = Instant::now();
     if src.w > MAX_SIDE || src.h > MAX_SIDE {
         return Err(Error::Unsupported(format!(
@@ -925,6 +1165,12 @@ pub fn vectorize(src: &Raster, s: &Settings) -> Result<VectorDoc, Error> {
     }
     let (w, h) = (src.w as i32, src.h as i32);
     let keys: Vec<[u8; 4]> = src.px.par_iter().map(|&p| key(p)).collect();
+    if s.sharp_pixels {
+        let mut doc = vectorize_sharp(src, &keys);
+        doc.refresh_stats();
+        doc.stats.millis = t0.elapsed().as_millis() as u64;
+        return Ok(doc);
+    }
     let mut g = Graph::new(&keys, w, h);
     g.resolve_crossings();
     let (region, colours, counts) = g.regions(&keys);
@@ -1105,6 +1351,78 @@ mod tests {
             };
             assert_centres(&src, &vectorize(&src, &s).unwrap());
         }
+    }
+
+    /// `src` enlarged k times (nearest neighbour), minus `crop` pixels on the left and top.
+    fn enlarge(src: &Raster, k: u32, crop: u32) -> Raster {
+        let (w, h) = (src.w * k - crop, src.h * k - crop);
+        let px = (0..h)
+            .flat_map(|y| (0..w).map(move |x| ((x + crop) / k, (y + crop) / k)))
+            .map(|(x, y)| src.at(x, y))
+            .collect();
+        Raster { w, h, px }
+    }
+
+    #[test]
+    fn enlarged_sprite_is_traced_on_its_blocks() {
+        let src = circle();
+        assert_eq!(upscale_grid(&src), None);
+        let native = run(&src);
+        let area = total_area(&native);
+        for (k, crop) in [(2, 0), (3, 1), (4, 0), (5, 2), (8, 3)] {
+            let big = enlarge(&src, k, crop);
+            let x0 = if crop == 0 { 0 } else { -(crop as isize) };
+            assert_eq!(
+                upscale_grid(&big),
+                Some((k as usize, x0, x0)),
+                "×{k} crop {crop}"
+            );
+            let doc = run(&big);
+            assert_eq!(doc.shapes.len(), native.shapes.len());
+            assert_eq!((doc.w, doc.h), (big.w, big.h));
+            assert!((total_area(&doc) - (big.w * big.h) as f64).abs() < 1e-6 * area);
+            let (a, b) = (
+                doc.shapes[1].path.bounding_box(),
+                native.shapes[1].path.bounding_box(),
+            );
+            assert!((a.x0 - (b.x0 * k as f64 - crop as f64)).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn sharp_pixels_are_exact_grid_polygons() {
+        let s = Settings {
+            sharp_pixels: true,
+            ..Default::default()
+        };
+        for src in [circle(), enlarge(&circle(), 3, 1)] {
+            let doc = vectorize(&src, &s).unwrap();
+            assert_eq!(doc.shapes.len(), 2);
+            assert!((total_area(&doc) - (src.w * src.h) as f64).abs() < 1e-9);
+            for seg in doc.shapes.iter().flat_map(|s| s.path.segments()) {
+                let PathSeg::Line(l) = seg else {
+                    panic!("not a line: {seg:?}")
+                };
+                assert!(
+                    l.p0.x == l.p1.x || l.p0.y == l.p1.y,
+                    "not on the grid: {l:?}"
+                );
+            }
+            assert_centres(&src, &doc);
+        }
+        let flat = vectorize(&Raster::filled(7, 3, [9, 99, 199, 255]), &s).unwrap();
+        assert_eq!(flat.stats.nodes, 5);
+        // Diagonal pixels and a transparent background.
+        let doc = vectorize(
+            &grid(
+                &["x...", ".x..", "..xx", "...."],
+                &[('.', [0, 0, 0, 0]), ('x', BLACK)],
+            ),
+            &s,
+        )
+        .unwrap();
+        assert_eq!(doc.shapes.len(), 1);
+        assert!((total_area(&doc) - 4.0).abs() < 1e-9);
     }
 
     /// The render shows each cell's own colour at its centre (opaque sources).

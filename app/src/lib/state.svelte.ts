@@ -10,6 +10,7 @@ export const DEFAULTS: Settings = {
   smoothness: 0.5,
   corners: 0.5,
   geometric: false,
+  sharpPixels: false,
   gradients: true,
   refine: "fast",
   removeBackground: false,

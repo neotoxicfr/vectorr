@@ -115,6 +115,7 @@
     <h2>{t.options}</h2>
     <Switch label={t.gradients} tip={t.gradientsTip} checked={s.gradients} disabled={lineArt} onchange={(v) => app.set("gradients", v)} />
     <Switch label={t.geometric} tip={t.geometricTip} checked={s.geometric} disabled={lineArt || s.mode === "pixelart"} onchange={(v) => app.set("geometric", v)} />
+    <Switch label={t.sharpPixels} tip={t.sharpPixelsTip} checked={s.sharpPixels} disabled={s.mode !== "pixelart"} onchange={(v) => app.set("sharpPixels", v)} />
     <Switch label={t.removeBackground} checked={s.removeBackground} onchange={(v) => app.set("removeBackground", v)} />
     <div class="field" title={t.stackingTip}>
       <span>{t.shapes}</span>

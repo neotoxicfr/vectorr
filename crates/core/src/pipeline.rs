@@ -8,6 +8,7 @@ use crate::palette::{Feat, PaletteOpts, Purity, estimate, purity};
 use crate::raster::Raster;
 use crate::segment::{Seg, SegOpts, segment};
 use crate::topo::{OUT, Topo, build};
+use crate::tune::tune;
 use crate::{Error, color};
 use kurbo::{Affine, BezPath, ParamCurve, Point, Vec2};
 use rayon::prelude::*;
@@ -65,6 +66,8 @@ pub struct Settings {
     /// Straightens nearly horizontal, vertical, parallel or perpendicular lines and evens
     /// out nearly concentric or equal circles (see [`crate::snap`]).
     pub geometric: bool,
+    /// Pixel art: every pixel stays a square (exact grid polygons) instead of smooth curves.
+    pub sharp_pixels: bool,
     pub gradients: bool,
     pub refine: Refine,
     pub background: Background,
@@ -82,6 +85,7 @@ impl Default for Settings {
             smoothness: 0.5,
             corners: 0.5,
             geometric: false,
+            sharp_pixels: false,
             gradients: true,
             refine: Refine::Fast,
             background: Background::Keep,
@@ -167,6 +171,8 @@ pub struct Session {
     prepared: Option<Prepared>,
     segmented: Option<Segmented>,
     fitted: Option<Fitted>,
+    /// Engine chosen by the automatic mode (computed once per image).
+    auto: Option<Mode>,
 }
 
 fn features(r: &Raster) -> Vec<Feat> {
@@ -193,11 +199,19 @@ impl Session {
             prepared: None,
             segmented: None,
             fitted: None,
+            auto: None,
         }
     }
 
     pub fn source(&self) -> &Raster {
         &self.original
+    }
+
+    /// The engine the automatic mode uses for this image ([`crate::classify`]).
+    pub fn auto_mode(&mut self) -> Mode {
+        *self
+            .auto
+            .get_or_insert_with(|| crate::classify::classify(&self.original))
     }
 
     pub fn run(&mut self, s: &Settings, c: &Control) -> Result<VectorDoc, Error> {
@@ -210,12 +224,26 @@ impl Session {
             });
         }
         c.step(Stage::Prepare)?;
+        let mode = match s.mode {
+            // Line art stays with the illustration engine in automatic mode: it already
+            // draws constant-width lines as strokes, and follows the drawing more closely
+            // than centre lines (bench 02/12/2026: text 0.996 vs 0.964 SSIM, sketch 0.998 vs
+            // 0.992), at more nodes. The line-art engine is there when chosen.
+            Mode::Auto => match self.auto_mode() {
+                Mode::LineArt => Mode::Illustration,
+                m => m,
+            },
+            m => m,
+        };
         // Pixel art and line art have their own engines; they are fast enough to skip caching.
-        let special = match s.mode {
+        let special = match mode {
             Mode::PixelArt => Some(crate::pixelart::vectorize(&self.original, s)),
             Mode::LineArt => Some(crate::centerline::vectorize(&self.original, s)),
             _ => None,
         };
+        // A sprite too large for the pixel-art engine falls back to the illustration engine
+        // when the automatic mode picked it.
+        let special = special.filter(|r| s.mode != Mode::Auto || r.is_ok());
         if let Some(r) = special {
             let mut doc = r?;
             c.step(Stage::Done)?;
@@ -265,8 +293,9 @@ impl Session {
                         _ => 256,
                     };
                     let o = PaletteOpts {
-                        min_sep: lerp(0.14, 0.03, d),
-                        min_support: (n * logl(1e-3, 5e-6, d)).max(4.0) as f32,
+                        min_sep: lerp(0.14, 0.03, d) * tune("pal.min_sep", 1.0) as f32,
+                        min_support: (n * logl(1e-3, 5e-6, d) * tune("pal.min_support", 1.0))
+                            .max(4.0) as f32,
                         max_colors,
                     };
                     estimate(&p.feat, &p.purity.pure, &o)
@@ -274,9 +303,9 @@ impl Session {
             };
             c.step(Stage::Segment)?;
             let so = SegOpts {
-                lambda: lerp(3.0, 0.5, d),
+                lambda: lerp(3.0, 0.5, d) * tune("seg.lambda", 1.0) as f32,
                 tau: p.purity.tau,
-                min_area: (n * logl(3e-4, 1e-6, d))
+                min_area: (n * logl(3e-4, 1e-6, d) * tune("seg.min_area", 1.0))
                     .max(lerp(4.0, 1.0, d) as f64)
                     .round() as u32,
             };
@@ -287,8 +316,8 @@ impl Session {
                     &p.feat,
                     &seg,
                     &GradOpts {
-                        soft: 2.0 + noise,
-                        tol: lerp(3.5, 1.5, d),
+                        soft: (2.0 + noise) * tune("grad.soft", 1.0) as f32,
+                        tol: lerp(3.5, 1.5, d) * tune("grad.tol", 1.0) as f32,
                     },
                 );
                 (m.region, m.nreg, m.paint)
@@ -322,9 +351,10 @@ impl Session {
         if self.fitted.as_ref().is_none_or(|f| f.key != fit_key) {
             c.step(Stage::Fit)?;
             let o = FitOpts {
-                tol: logl(0.2, 1.5, s.smoothness),
-                corner_angle: lerp(120.0, 35.0, s.corners).to_radians() as f64,
-                smooth: lerp(0.25, 2.5, s.smoothness) as f64,
+                tol: logl(0.2, 1.5, s.smoothness) * tune("fit.tol", 1.0),
+                corner_angle: lerp(120.0, 35.0, s.corners).to_radians() as f64
+                    * tune("fit.corner", 1.0),
+                smooth: lerp(0.25, 2.5, s.smoothness) as f64 * tune("fit.smooth", 1.0),
             };
             let mut curves = fit_all(&g.topo, &g.seg, &o);
             if s.geometric {

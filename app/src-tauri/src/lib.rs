@@ -53,6 +53,8 @@ struct SettingsDto {
     smoothness: f32,
     corners: f32,
     geometric: bool,
+    #[serde(default)]
+    sharp_pixels: bool,
     gradients: bool,
     refine: String,
     remove_background: bool,
@@ -93,6 +95,7 @@ impl SettingsDto {
             smoothness: self.smoothness.clamp(0.0, 1.0),
             corners: self.corners.clamp(0.0, 1.0),
             geometric: self.geometric,
+            sharp_pixels: self.sharp_pixels,
             gradients: self.gradients,
             refine: match self.refine.as_str() {
                 "off" => Refine::Off,

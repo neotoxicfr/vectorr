@@ -11,6 +11,7 @@ export interface Settings {
   smoothness: number;
   corners: number;
   geometric: boolean;
+  sharpPixels: boolean;
   gradients: boolean;
   refine: "off" | "fast" | "best";
   removeBackground: boolean;
