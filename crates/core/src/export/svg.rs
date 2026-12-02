@@ -251,6 +251,9 @@ fn write_with(doc: &VectorDoc, compact: bool, keyed: bool) -> String {
                 num(st.width as f64, prec)
             );
         }
+        // The mask goes on a group around the figure: on a figure with a `transform`, it would
+        // be read in the turned frame.
+        let mut masked = false;
         if let (Some(_), Some(cut)) = (&sh.prim, &sh.cut) {
             let _ = write!(
                 defs,
@@ -259,9 +262,16 @@ fn write_with(doc: &VectorDoc, compact: bool, keyed: bool) -> String {
                 w = doc.w,
                 h = doc.h
             );
-            let _ = write!(attrs, r#" mask="url(#m{i})""#);
+            masked = true;
         }
         match &sh.prim {
+            Some(p) if masked => {
+                let _ = write!(
+                    s,
+                    r#"<g mask="url(#m{i})">{}</g>{nl}"#,
+                    prim_elem(p, &attrs, prec)
+                );
+            }
             Some(p) => {
                 let _ = write!(s, "{}{nl}", prim_elem(p, &attrs, prec));
             }
@@ -288,6 +298,7 @@ fn write_with(doc: &VectorDoc, compact: bool, keyed: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doc::Shape;
 
     #[test]
     fn numbers_are_minimal() {
@@ -295,6 +306,38 @@ mod tests {
         assert_eq!(num(-0.25, 2), "-.25");
         assert_eq!(num(3.0, 2), "3");
         assert_eq!(num(-0.0001, 2), "0");
+    }
+
+    #[test]
+    fn mask_of_a_turned_figure_is_on_a_group() {
+        // On the turned rectangle itself, the mask would be read in the turned frame and
+        // cut the circle in the wrong place.
+        let doc = VectorDoc {
+            w: 100,
+            h: 100,
+            shapes: vec![Shape {
+                fill: Some(Paint::Solid([0, 0, 0, 255])),
+                prim: Some(Prim::Rect {
+                    c: (50.0, 50.0).into(),
+                    w: 60.0,
+                    h: 20.0,
+                    rot: 0.5,
+                    r: 0.0,
+                }),
+                cut: Some(Prim::Circle {
+                    c: (70.0, 60.0).into(),
+                    r: 10.0,
+                }),
+                ..Shape::default()
+            }],
+            ..VectorDoc::default()
+        };
+        let svg = write(&doc, true);
+        assert!(svg.contains(r#"<g mask="url(#m0)"><rect"#), "{svg}");
+        assert!(
+            !svg.contains(r#"transform="rotate(28.65 50 50)" mask"#),
+            "{svg}"
+        );
     }
 
     #[test]
