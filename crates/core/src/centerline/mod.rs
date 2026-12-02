@@ -13,7 +13,7 @@ use crate::doc::{Paint, Shape, Stroke, VectorDoc};
 use crate::pipeline::{Background, Settings};
 use crate::{Error, Raster};
 use kurbo::simplify::SimplifyBezPath;
-use kurbo::{Affine, BezPath, Line, PathSeg, Point, Rect, Shape as _, Vec2};
+use kurbo::{Affine, BezPath, PathSeg, Point, Rect, Shape as _, Vec2};
 use rayon::prelude::*;
 use skeleton::NONE;
 use std::collections::HashMap;
@@ -782,27 +782,6 @@ fn taubin(p: &mut [Point], closed: bool, iters: usize) {
     }
 }
 
-fn snap_line(seg: PathSeg, tol: f64) -> PathSeg {
-    if let PathSeg::Cubic(c) = seg {
-        let ch = c.p3 - c.p0;
-        let len = ch.hypot();
-        if len < 1e-9 {
-            return seg;
-        }
-        let dist = |p: Point| ((p - c.p0).cross(ch) / len).abs();
-        let proj = |p: Point| (p - c.p0).dot(ch) / (len * len);
-        let (t1, t2) = (proj(c.p1), proj(c.p2));
-        if dist(c.p1) < tol * 0.3
-            && dist(c.p2) < tol * 0.3
-            && (-0.05..=1.05).contains(&t1)
-            && (-0.05..=1.05).contains(&t2)
-        {
-            return PathSeg::Line(Line::new(c.p0, c.p3));
-        }
-    }
-    seg
-}
-
 /// Appends the fit of `p` to `path` (whose current point is `p[0]`). A closed run wraps around
 /// and ends back at `p[0]`.
 fn fit_run(p: &[Point], closed: bool, tol: f64, path: &mut BezPath) {
@@ -862,8 +841,14 @@ fn fit_run(p: &[Point], closed: bool, tol: f64, path: &mut BezPath) {
         spline.curve_to(p1 + (p2 - p0) / 6.0, p2 - (p3 - p1) / 6.0, p2);
     }
     let fitted = kurbo::fit_to_bezpath(&SimplifyBezPath::new(&spline), tol);
-    for s in fitted.segments() {
-        match snap_line(s, tol) {
+    let mut poly = q.clone();
+    if closed {
+        poly.push(q[0]);
+    }
+    let mut segs = Vec::new();
+    crate::fit::checked(&fitted, &poly, tol, &mut segs);
+    for s in segs {
+        match s {
             PathSeg::Line(l) => path.line_to(l.p1),
             PathSeg::Quad(c) => path.quad_to(c.p1, c.p2),
             PathSeg::Cubic(c) => path.curve_to(c.p1, c.p2, c.p3),

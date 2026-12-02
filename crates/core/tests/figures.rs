@@ -197,3 +197,58 @@ fn geometric_clean_up_squares_a_slightly_turned_figure() {
     }
     assert_eq!(long, 6, "{:?}", shape.path);
 }
+
+/// Distance a cubic travels backwards along its chord.
+fn backtrack(c: &kurbo::CubicBez) -> f64 {
+    use kurbo::ParamCurve;
+    let ch = c.p3 - c.p0;
+    let len = ch.hypot();
+    if len < 1e-9 {
+        return 0.0;
+    }
+    let (mut back, mut last) = (0.0, 0.0);
+    for k in 1..=32 {
+        let x = (c.eval(k as f64 / 32.0) - c.p0).dot(ch) / len;
+        back += (last - x).max(0.0);
+        last = x;
+    }
+    back
+}
+
+#[test]
+fn no_fitted_curve_doubles_back_on_the_corpus() {
+    // On nearly straight samples a fitted cubic may overshoot and come back along the line:
+    // invisible in a fill, followed by an outline or a cutter.
+    use resvg::{tiny_skia, usvg};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/gen");
+    let mut checked = 0;
+    for e in std::fs::read_dir(&dir).expect("corpus") {
+        let path = e.expect("entry").path();
+        if path.extension().is_none_or(|x| x != "svg") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("svg");
+        let tree = usvg::Tree::from_str(&text, &usvg::Options::default()).expect("parsed");
+        let (w, h) = (tree.size().width() as u32, tree.size().height() as u32);
+        let mut pm = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+        resvg::render(&tree, tiny_skia::Transform::identity(), &mut pm.as_mut());
+        let px: Vec<u8> = pm
+            .pixels()
+            .iter()
+            .flat_map(|p| {
+                let c = p.demultiply();
+                [c.red(), c.green(), c.blue(), c.alpha()]
+            })
+            .collect();
+        let doc = run(Raster::from_rgba8(w, h, &px));
+        for s in &doc.shapes {
+            for seg in s.path.segments() {
+                if let kurbo::PathSeg::Cubic(c) = seg {
+                    assert!(backtrack(&c) <= 0.1, "{}: {c:?}", path.display());
+                }
+            }
+        }
+        checked += 1;
+    }
+    assert!(checked >= 10, "{checked} images");
+}

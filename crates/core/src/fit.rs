@@ -13,7 +13,7 @@ use crate::doc::Prim;
 use crate::segment::{NO_PARTNER, Seg};
 use crate::topo::{Curve, OUT, Topo};
 use kurbo::simplify::SimplifyBezPath;
-use kurbo::{BezPath, Line, ParamCurve, PathSeg, Point, Shape as _, Vec2};
+use kurbo::{BezPath, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Shape as _, Vec2};
 use rayon::prelude::*;
 
 #[derive(Clone, Debug)]
@@ -267,7 +267,9 @@ fn taubin(p: &mut [Point], iters: usize) {
     }
 }
 
-fn snap_line(seg: PathSeg, tol: f64) -> PathSeg {
+/// A cubic whose control points lie within `0.3 × tol` of its chord, between its ends,
+/// becomes a straight segment.
+pub(crate) fn snap_line(seg: PathSeg, tol: f64) -> PathSeg {
     if let PathSeg::Cubic(c) = seg {
         let ch = c.p3 - c.p0;
         let len = ch.hypot();
@@ -640,6 +642,131 @@ pub(crate) fn prim_segs(pr: Prim, tol: f64) -> Vec<PathSeg> {
     path.segments().collect()
 }
 
+/// Distance a cubic travels backwards along its chord (0 for a curve that only moves
+/// forward); a fitted cubic doubling back on itself shows a small loop.
+fn backtrack(c: &kurbo::CubicBez) -> f64 {
+    let ch = c.p3 - c.p0;
+    let len = ch.hypot();
+    if len < 1e-9 {
+        return 0.0;
+    }
+    let u = ch / len;
+    let mut back = 0.0;
+    let mut last = 0.0;
+    for k in 1..=32 {
+        let x = (c.eval(k as f64 / 32.0) - c.p0).dot(u);
+        if x < last {
+            back += last - x;
+        }
+        last = x;
+    }
+    back
+}
+
+/// Appends the segments of `fitted`, a fit of the polyline `p` (same end points), to `out`:
+/// nearly straight cubics become lines, and a cubic that doubles back on itself is repaired.
+///
+/// The fitter matches the samples to the curve, not the curve to the samples: on nearly
+/// straight samples a cubic may overshoot and come back along the line, a loop that a fill
+/// hides but an outline or a cutter follows.
+pub(crate) fn checked(fitted: &BezPath, p: &[Point], tol: f64, out: &mut Vec<PathSeg>) {
+    let mut from = 0;
+    for s in fitted.segments() {
+        let to = span_end(p, from, s.end());
+        match s {
+            PathSeg::Cubic(c) if backtrack(&c) > 0.1 => {
+                let span: Vec<Point> = std::iter::once(c.p0)
+                    .chain(p[from + 1..=to].iter().copied())
+                    .chain(std::iter::once(c.p3))
+                    .collect();
+                repair(c, &span, tol, out);
+            }
+            _ => out.push(snap_line(s, tol)),
+        }
+        from = to;
+    }
+}
+
+/// Index of the last sample at or before `end` on the polyline `p`, searching from `from`:
+/// the start of the polyline piece nearest to `end`.
+fn span_end(p: &[Point], from: usize, end: Point) -> usize {
+    let mut best = (f64::INFINITY, from);
+    for i in from..p.len().saturating_sub(1) {
+        let d = Line::new(p[i], p[i + 1]).nearest(end, 1e-6).distance_sq;
+        if d < best.0 - 1e-12 {
+            best = (d, i);
+        }
+    }
+    best.1
+}
+
+/// Largest distance from points along `c` to the polyline `span`, and from the points of
+/// `span` to `c`.
+fn deviation(c: &kurbo::CubicBez, span: &[Point]) -> f64 {
+    let to_poly = |q: Point| {
+        span.windows(2)
+            .map(|w| Line::new(w[0], w[1]).nearest(q, 1e-6).distance_sq)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let a = (0..=32)
+        .map(|k| to_poly(c.eval(k as f64 / 32.0)))
+        .fold(0.0, f64::max);
+    let b = span
+        .iter()
+        .map(|&q| c.nearest(q, 1e-6).distance_sq)
+        .fold(0.0, f64::max);
+    a.max(b).sqrt()
+}
+
+/// Replaces a cubic that doubles back on itself, fitted to the samples `span` (its end
+/// points first and last): by the same cubic with handles shortened to a third of the chord
+/// if that follows the samples within `tol`, else by straight segments through the samples
+/// (Douglas–Peucker within half the tolerance).
+fn repair(c: kurbo::CubicBez, span: &[Point], tol: f64, out: &mut Vec<PathSeg>) {
+    let ch = c.p3 - c.p0;
+    let len = ch.hypot();
+    let handle = |h: Vec2| -> Vec2 {
+        let l = h.hypot();
+        if l < 1e-9 || h.dot(ch) <= 0.0 {
+            ch / 3.0
+        } else {
+            h * ((len / 3.0).min(l) / l)
+        }
+    };
+    let short = kurbo::CubicBez::new(
+        c.p0,
+        c.p0 + handle(c.p1 - c.p0),
+        c.p3 - handle(c.p3 - c.p2),
+        c.p3,
+    );
+    if deviation(&short, span) <= tol {
+        out.push(snap_line(PathSeg::Cubic(short), tol));
+        return;
+    }
+    let mut keep = vec![false; span.len()];
+    keep[0] = true;
+    keep[span.len() - 1] = true;
+    let mut stack = vec![(0, span.len() - 1)];
+    while let Some((a, b)) = stack.pop() {
+        let line = Line::new(span[a], span[b]);
+        let far = (a + 1..b)
+            .map(|i| (line.nearest(span[i], 1e-6).distance_sq, i))
+            .fold((0.0, a), |m, x| if x.0 > m.0 { x } else { m });
+        if far.0.sqrt() > tol * 0.5 {
+            keep[far.1] = true;
+            stack.push((a, far.1));
+            stack.push((far.1, b));
+        }
+    }
+    let pts: Vec<Point> = (0..span.len())
+        .filter(|&i| keep[i])
+        .map(|i| span[i])
+        .collect();
+    for w in pts.windows(2) {
+        out.push(PathSeg::Line(Line::new(w[0], w[1])));
+    }
+}
+
 /// Fits one corner-free run of samples (end points kept exactly).
 fn fit_run(p: &[Point], tol: f64, out: &mut Vec<PathSeg>) {
     // Coincident samples give zero-length spline pieces, which the fitter cannot handle.
@@ -691,9 +818,7 @@ fn fit_run(p: &[Point], tol: f64, out: &mut Vec<PathSeg>) {
     }
     let src = SimplifyBezPath::new(&path);
     let fitted = kurbo::fit_to_bezpath(&src, tol);
-    for s in fitted.segments() {
-        out.push(snap_line(s, tol));
-    }
+    checked(&fitted, p, tol, out);
 }
 
 /// Fitted curves: `segs[i]` goes from the first to the last lattice vertex of curve `i`
