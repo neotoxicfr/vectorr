@@ -37,9 +37,19 @@ pub fn linear_to_srgb_f(c: f32) -> f32 {
     }
 }
 
-/// Linear light to an 8-bit sRGB component.
+/// Linear light to an 8-bit sRGB component (rounded): a binary search among the 255 linear
+/// values halfway between consecutive codes, instead of a power per call.
 pub fn linear_to_srgb(c: f32) -> u8 {
-    (linear_to_srgb_f(c) * 255.0 + 0.5) as u8
+    static CUTS: OnceLock<[f32; 255]> = OnceLock::new();
+    let cuts = CUTS.get_or_init(|| {
+        let mut t = [0.0; 255];
+        for (k, v) in t.iter_mut().enumerate() {
+            *v = srgb_to_linear_f((k as f32 + 0.5) / 255.0);
+        }
+        t
+    });
+    // Number of cuts at or below c (NaN gives 0).
+    cuts.partition_point(|&t| t <= c) as u8
 }
 
 /// Linear RGB to OKLab.
@@ -94,6 +104,27 @@ pub fn delta_e(a: [f32; 3], b: [f32; 3]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_conversion_matches_the_formula() {
+        for k in 0..=255u8 {
+            assert_eq!(linear_to_srgb(srgb_to_linear(k)), k);
+        }
+        for i in 0..=1_200_000 {
+            let c = -0.1 + i as f32 * 1e-6;
+            let want = (linear_to_srgb_f(c) * 255.0 + 0.5) as u8;
+            let got = linear_to_srgb(c);
+            // Exactly on a cut, the two roundings may differ by one code.
+            if got != want {
+                let k = got.max(want) as f32 - 0.5;
+                assert!(
+                    (srgb_to_linear_f(k / 255.0) - c).abs() < 1e-6,
+                    "{c}: {got} vs {want}"
+                );
+            }
+        }
+        assert_eq!(linear_to_srgb(f32::NAN), 0);
+    }
 
     #[test]
     fn oklab_round_trip() {
