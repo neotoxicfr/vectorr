@@ -1,5 +1,5 @@
 // Everything the interface asks of the engine goes through `Backend`, so the same front end can
-// run in the desktop app (Tauri) or, later, against the self-hosted web server.
+// run in the desktop app (Tauri) or against the self-hosted web server (`crates/server`).
 
 export type Mode = "auto" | "illustration" | "photo" | "pixelart" | "lineart";
 export type ColorsSetting = { kind: "auto" } | { kind: "max"; n: number } | { kind: "fixed"; list: string[] };
@@ -105,5 +105,12 @@ export const INPUT_EXT = [
 
 import { tauriBackend } from "./tauri";
 import { mockBackend } from "./mock";
+import { webBackend } from "./web";
+// Desktop shell when present; otherwise the web server, except in plain `vite` development
+// (no server), where a stand-in engine lets the interface run alone. `--mode web` uses the server.
 export const backend: Backend =
-  import.meta.env.DEV && !("__TAURI_INTERNALS__" in window) ? mockBackend : tauriBackend;
+  "__TAURI_INTERNALS__" in window
+    ? tauriBackend
+    : import.meta.env.DEV && import.meta.env.MODE !== "web"
+      ? mockBackend
+      : webBackend;
