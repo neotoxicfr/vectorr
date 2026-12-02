@@ -6,12 +6,11 @@
   /* dark (default) */
   --bg: #18191c;
   --panel: #2b2d31;
-  --panel-2: #232428;
   --edge: #111214;
   --line: #3a3c42;
   --text: #e8e8ea;
   --dim: #a3a7ae;
-  --faint: #7c8089;
+  --faint: #969aa2;
   --field: #1e1f22;
   --hover: #35373c;
   --press: #3d4046;
@@ -35,12 +34,11 @@
   :root {
     --bg: #e9e9e6;
     --panel: #fbfbfa;
-    --panel-2: #f2f2f0;
     --edge: #d6d6d2;
     --line: #dcdcd8;
     --text: #1c1c1e;
     --dim: #55555a;
-    --faint: #75757b;
+    --faint: #66666c;
     --field: #fff;
     --hover: #ececea;
     --press: #e2e2df;
