@@ -1,5 +1,10 @@
 //! Reading input images. Standard formats go through the `image` crate; the orientation
-//! stored in EXIF is applied; animated files give their first frame.
+//! stored in EXIF is applied; animated files give their first frame. JPEG XL, PSD, AVIF,
+//! HEIC/HEIF and PDF (first page) are handled by pure-Rust decoders in `modern` and `pdf`.
+//! Every decoder is guarded: size limits first, corrupt input gives [`Error::Decode`], never a panic.
+
+mod modern;
+mod pdf;
 
 use crate::Error;
 use crate::color::srgb_to_linear_f;
@@ -8,9 +13,76 @@ use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use rayon::prelude::*;
 use std::io::Cursor;
 
+/// Largest accepted width or height, in pixels.
+pub(crate) const MAX_SIDE: u64 = 32768;
+/// Decoded images whose [`Raster`] would need this many bytes or more are refused.
+pub(crate) const MAX_BYTES: u64 = 2 << 30;
+/// Bytes of one [`Raster`] pixel (`[f32; 4]`).
+pub(crate) const PIXEL_BYTES: u64 = 16;
+
+/// Refuses empty images, sides above [`MAX_SIDE`] and rasters of 2 GiB or more.
+pub(crate) fn check_size(w: u64, h: u64) -> Result<(), Error> {
+    if w == 0 || h == 0 {
+        return Err(Error::Decode("image has no pixels".into()));
+    }
+    if w > MAX_SIDE || h > MAX_SIDE || w * h * PIXEL_BYTES >= MAX_BYTES {
+        return Err(Error::Unsupported(format!("image too large ({w}x{h})")));
+    }
+    Ok(())
+}
+
+/// Runs a third-party decoder, turning a panic on hostile input into [`Error::Decode`].
+pub(crate) fn guard<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err(Error::Decode("corrupt or unsupported file".into())))
+}
+
+#[derive(PartialEq)]
+enum Kind {
+    Jxl,
+    Psd,
+    Pdf,
+    Heif,
+    Standard,
+}
+
+/// Magic bytes first, then the extension hint (to give a precise error on damaged files).
+fn sniff(b: &[u8], hint: Option<&str>) -> Kind {
+    const HEIF_BRANDS: [&[u8; 4]; 13] = [
+        b"avif", b"avis", b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs",
+        b"mif1", b"msf1", b"miaf",
+    ];
+    if b.starts_with(&[0xFF, 0x0A]) || b.starts_with(&[0, 0, 0, 0x0C, b'J', b'X', b'L', b' ']) {
+        Kind::Jxl
+    } else if b.starts_with(b"8BPS") {
+        Kind::Psd
+    } else if b.len() >= 5 && b[..b.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
+        Kind::Pdf
+    } else if b.len() >= 12 && &b[4..8] == b"ftyp" && HEIF_BRANDS.iter().any(|x| &b[8..12] == *x) {
+        Kind::Heif
+    } else {
+        match hint.map(str::to_ascii_lowercase).as_deref() {
+            Some("jxl") => Kind::Jxl,
+            Some("psd") => Kind::Psd,
+            Some("pdf") => Kind::Pdf,
+            Some("avif" | "heic" | "heif" | "hif") => Kind::Heif,
+            _ => Kind::Standard,
+        }
+    }
+}
+
 /// Decodes an image file held in memory. `hint` is the file extension when known.
 pub fn decode(bytes: &[u8], hint: Option<&str>) -> Result<Raster, Error> {
-    let _ = hint;
+    match sniff(bytes, hint) {
+        Kind::Jxl => guard(|| modern::jxl(bytes)),
+        Kind::Psd => guard(|| modern::psd(bytes)),
+        Kind::Heif => guard(|| modern::heif(bytes)),
+        Kind::Pdf => guard(|| pdf::first_page(bytes)),
+        Kind::Standard => guard(|| standard(bytes)),
+    }
+}
+
+fn standard(bytes: &[u8]) -> Result<Raster, Error> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| Error::Decode(e.to_string()))?;
@@ -23,6 +95,8 @@ pub fn decode(bytes: &[u8], hint: Option<&str>) -> Result<Raster, Error> {
     let mut dec = reader
         .into_decoder()
         .map_err(|e| Error::Decode(e.to_string()))?;
+    let (w, h) = dec.dimensions();
+    check_size(w as u64, h as u64)?;
     let orientation = dec.orientation().ok();
     let mut img = DynamicImage::from_decoder(dec).map_err(|e| Error::Decode(e.to_string()))?;
     if let Some(o) = orientation {

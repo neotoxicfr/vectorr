@@ -1,5 +1,6 @@
 [package]
 name = "vectorr-app"
+publish = false
 description = "Vectorr desktop app"
 version.workspace = true
 edition.workspace = true

@@ -22,6 +22,14 @@ allow = [
     "CC0-1.0",
     "BSL-1.0",
 ]
+# MPL-2.0 (file-level copyleft, fine for an unmodified dependency) only where Tauri pulls it in.
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "cssparser" },
+    { allow = ["MPL-2.0"], crate = "cssparser-macros" },
+    { allow = ["MPL-2.0"], crate = "dtoa-short" },
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+    { allow = ["MPL-2.0"], crate = "selectors" },
+]
 
 [bans]
 multiple-versions = "allow"
