@@ -1,0 +1,82 @@
+# Web server image: built for amd64 and arm64 on every change, tried out (amd64), and
+# published to ghcr.io on version tags (vX.Y.Z → image tags X.Y.Z and X.Y).
+name: docker
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build (amd64) for the smoke test
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: vectorr:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test
+        run: |
+          set -eu
+          docker run -d --name vectorr -p 8080:8080 vectorr:test
+          for i in $(seq 1 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' vectorr)" = healthy ] && break
+            sleep 2
+          done
+          docker inspect -f '{{.State.Health.Status}}' vectorr | grep -qx healthy
+          curl -sf http://localhost:8080/ | grep -q '<title>Vectorr</title>'
+          s=smoke-test-0123456789
+          curl -sf -H 'x-name: peppers.jpg' --data-binary @corpus/real/object_peppers.jpg \
+            "http://localhost:8080/api/open?s=$s"
+          curl -sf -H 'content-type: application/json' "http://localhost:8080/api/vectorize?s=$s" -d '{
+            "mode":"auto","detail":0.5,"colors":{"kind":"auto"},"smoothness":0.5,"corners":0.5,
+            "geometric":false,"gradients":true,"refine":"fast","removeBackground":false,"stacked":true}'
+          for i in $(seq 1 30); do
+            curl -sf "http://localhost:8080/api/svg?s=$s" -o out.svg && break
+            sleep 1
+          done
+          grep -q '<svg' out.svg
+          docker logs vectorr
+
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Log in to ghcr.io
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build (amd64 + arm64), publish on version tags
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

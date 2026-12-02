@@ -30,7 +30,7 @@ EPS, DXF, EMF, HPGL, G-code and bitmaps).
 
 ## Getting started
 
-Requirements: Rust 1.88 or later.
+Requirements: Rust 1.94 or later.
 
 ```sh
 git clone https://github.com/neotoxicfr/vectorr
@@ -41,6 +41,29 @@ cargo run --release --example convert -- input.png output.svg
 `convert` prints the colour and node counts, the time taken and the fidelity of the result
 (SSIM, PSNR, ΔE), and writes a side-by-side preview next to the SVG.
 
+### Self-hosted web version (Docker)
+
+The same interface in a browser, for amd64 and arm64:
+
+```sh
+docker build -t vectorr .
+docker run -d -p 8080:8080 --name vectorr vectorr
+```
+
+Then open http://localhost:8080. Each browser tab works on its own image; nothing is kept on
+disk. There is no login: if the server is reachable from outside, put it behind a reverse
+proxy with authentication. Copying images from the clipboard needs HTTPS (or localhost).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `VECTORR_ADDR` | `0.0.0.0:8080` | Listening address |
+| `VECTORR_MAX_SESSIONS` | `16` | Tabs served at once (the longest idle one makes room) |
+| `VECTORR_MAX_UPLOAD_MB` | `64` | Largest file accepted |
+| `VECTORR_MAX_MPIX` | `50` | Largest image, in megapixels |
+
+Without Docker: `npm run build:web` in `app/`, then
+`VECTORR_WEB=app/dist-web cargo run --release -p vectorr-server`.
+
 ## How it works
 
 | Stage | Module | Method |
@@ -49,6 +72,7 @@ cargo run --release --example convert -- input.png output.svg
 | Labels | `segment` | blended-pixel detection, contrast-aware Potts smoothing, thin-line rescue, small-region merging |
 | Boundaries | `topo` | planar graph on the pixel-corner lattice, each curve shared by its two regions |
 | Curves | `fit` | sub-pixel samples, corner snapping, Taubin smoothing, cubic fitting (kurbo) |
+| Refinement | `refine` | control points moved onto the raw edge samples (damped Gauss–Newton) |
 | Output | `export`, `render` | SVG writer, tiny-skia renderer |
 
 The engine (`crates/core`) has no user-interface code and can be used as a library.

@@ -1,0 +1,12 @@
+# Build context of the Dockerfile: sources only.
+.git
+.github
+.tmp
+target
+corpus
+docs
+app/node_modules
+app/dist
+app/dist-web
+app/src-tauri/gen
+app/src-tauri/target
