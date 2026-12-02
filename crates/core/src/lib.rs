@@ -1,5 +1,6 @@
 //! Vectorr engine: bitmap in, vector art out. No user-interface code lives here.
 
+pub mod centerline;
 pub mod color;
 pub mod decode;
 pub mod doc;
