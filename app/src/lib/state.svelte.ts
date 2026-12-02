@@ -54,12 +54,14 @@ class App {
   dragging = $state(false);
   exportOpen = $state(false);
   message = $state<{ text: string; error: boolean } | null>(null);
+  recent = $state<string[]>([]);
 
   #job = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #msgTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
+    void this.loadRecent();
     backend.listen({
       progress: (job, stage, preview) => {
         if (job !== this.#job) return;
@@ -97,6 +99,7 @@ class App {
     try {
       const info = await p;
       if (!info) return;
+      void this.loadRecent();
       this.info = info;
       this.result = null;
       this.fidelity = null;
@@ -109,6 +112,12 @@ class App {
   }
 
   open = () => this.opened(backend.pickAndOpen());
+
+  openRecent = (path: string) => this.opened(backend.openRecent(path));
+
+  async loadRecent() {
+    this.recent = await backend.recent().catch(() => []);
+  }
 
   paste = async () => {
     const info = await backend.paste().catch(() => null);

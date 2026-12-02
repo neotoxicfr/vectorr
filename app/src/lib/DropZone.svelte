@@ -29,6 +29,22 @@
     </div>
     <p class="formats">{t.dropFormats}</p>
     <p class="hint">{t.dropHint}</p>
+    {#if app.recent.length}
+      <section class="recent" aria-labelledby="recent-title">
+        <h2 id="recent-title">{t.recent}</h2>
+        <ul>
+          {#each app.recent as path (path)}
+            {@const name = path.split(/[\\/]/).pop()}
+            <li>
+              <button class="item" title={path} onclick={() => app.openRecent(path)}>
+                <span class="name">{name}</span>
+                <span class="dir">{path.slice(0, path.length - (name?.length ?? 0) - 1)}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
   </div>
 </div>
 
@@ -108,5 +124,60 @@
     color: var(--faint);
     font-size: 12px;
     margin-top: 2px;
+  }
+  .recent {
+    width: 100%;
+    margin-top: 24px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+    text-align: left;
+  }
+  .recent h2 {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--dim);
+    margin-bottom: 6px;
+  }
+  .recent ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .item {
+    width: 100%;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-height: 32px;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .item:hover,
+  .item:focus-visible {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+  }
+  .name {
+    flex: none;
+    max-width: 55%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .dir {
+    flex: 1;
+    min-width: 0;
+    color: var(--faint);
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

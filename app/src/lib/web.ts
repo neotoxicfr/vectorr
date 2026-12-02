@@ -82,6 +82,9 @@ export const webBackend: Backend = {
     return f ? upload(f, f.name) : null;
   },
 
+  recent: async () => [],
+  openRecent: () => Promise.reject(new Error("no recent files on the web version")),
+
   async paste() {
     // Reading images from the clipboard needs a secure context (HTTPS or localhost).
     if (!window.isSecureContext || !navigator.clipboard?.read) return null;

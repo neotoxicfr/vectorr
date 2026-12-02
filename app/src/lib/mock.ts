@@ -25,6 +25,8 @@ const info: ImageInfo = { name: "logo-demo", w: W, h: H, hasAlpha: false };
 
 export const mockBackend: Backend = {
   pickAndOpen: async () => info,
+  recent: async () => ["C:\\Images\\logo-demo.png", "D:\\Clients\\2026\\Boulangerie Martin\\plage-coucher-de-soleil.jpg"],
+  openRecent: async () => info,
   paste: async () => info,
   async sourceUrl() {
     const img = new Image();

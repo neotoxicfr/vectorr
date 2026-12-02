@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { readImage, writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { readImage } from "@tauri-apps/plugin-clipboard-manager";
 import type { Backend, ImageInfo, Result, Fidelity } from "./backend";
 import { EXT, INPUT_EXT } from "./backend";
 
@@ -15,6 +15,9 @@ export const tauriBackend: Backend = {
     const path = await open({ multiple: false, directory: false, filters: [{ name: "Images", extensions: INPUT_EXT }] });
     return path ? openPath(path) : null;
   },
+
+  recent: () => invoke<string[]>("recent_files"),
+  openRecent: openPath,
 
   async paste() {
     let img;
@@ -45,9 +48,8 @@ export const tauriBackend: Backend = {
     return invoke<string[]>("save", { path, opts: o });
   },
 
-  async copySvg() {
-    await writeText(await invoke<string>("svg_text"));
-  },
+  // Text and, on Windows, image/svg+xml (pasted as vector objects by Inkscape).
+  copySvg: () => invoke("copy_svg"),
 
   async listen(e) {
     const un = await Promise.all([

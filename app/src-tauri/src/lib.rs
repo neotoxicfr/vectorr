@@ -1,18 +1,34 @@
 //! Vectorr desktop app: Tauri commands around [`vectorr_service::Engine`] (which holds the
 //! image, runs the background job and makes the exports).
 
+mod clipboard;
+mod recent;
+
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Emitter, State};
 use vectorr_service::{Engine, Event, ExportDto, ImageInfo, SettingsDto};
 
+/// Opens a file and puts it first in the recent files.
 #[tauri::command]
-async fn open_path(engine: State<'_, Engine>, path: String) -> Result<ImageInfo, String> {
+async fn open_path(
+    app: AppHandle,
+    engine: State<'_, Engine>,
+    path: String,
+) -> Result<ImageInfo, String> {
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
     let name = std::path::Path::new(&path)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("image");
-    engine.open(name, &bytes)
+    let info = engine.open(name, &bytes)?;
+    recent::add(&app, &path);
+    Ok(info)
+}
+
+/// Recently opened files that still exist, most recent first.
+#[tauri::command]
+fn recent_files(app: AppHandle) -> Vec<String> {
+    recent::list(&app)
 }
 
 /// Image sent as a raw body: RGBA pixels when the `x-width` / `x-height` headers are set
@@ -87,16 +103,11 @@ async fn save(
     Ok(written)
 }
 
-/// Readable SVG of the last full result, for the clipboard.
+/// Readable SVG of the last full result onto the clipboard (text, and `image/svg+xml` on
+/// Windows).
 #[tauri::command]
-fn svg_text(engine: State<'_, Engine>) -> Result<String, String> {
-    engine.svg_text()
-}
-
-/// Name of the loaded image (for the default file name when saving).
-#[tauri::command]
-fn image_name(engine: State<'_, Engine>) -> Option<String> {
-    engine.image_name()
+fn copy_svg(app: AppHandle, engine: State<'_, Engine>) -> Result<(), String> {
+    clipboard::copy_svg(&app, &engine.svg_text()?)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -106,7 +117,14 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Engine::default())
         .invoke_handler(tauri::generate_handler![
-            open_path, open_bytes, source_png, vectorize, cancel, save, svg_text, image_name
+            open_path,
+            recent_files,
+            open_bytes,
+            source_png,
+            vectorize,
+            cancel,
+            save,
+            copy_svg
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vectorr");

@@ -20,7 +20,6 @@ const PREVIEW_PIXELS: u64 = 1_500_000;
 const PREVIEW_SIDE: u32 = 1200;
 
 struct Loaded {
-    name: String,
     /// The source as PNG, for display (browsers cannot show every input format).
     png: Arc<Vec<u8>>,
     full: Arc<Mutex<Session>>,
@@ -322,7 +321,7 @@ impl Engine {
 
     fn load(&self, name: String, src: Raster) -> ImageInfo {
         let info = ImageInfo {
-            name: name.clone(),
+            name,
             w: src.w,
             h: src.h,
             has_alpha: src.has_alpha(),
@@ -332,7 +331,6 @@ impl Engine {
         let png = Arc::new(encode_png(&src));
         self.cancel();
         *self.img.lock().expect("engine") = Some(Loaded {
-            name,
             png,
             full: Arc::new(Mutex::new(Session::new(src))),
             preview,
@@ -380,15 +378,6 @@ impl Engine {
             .ok_or("no image")?
             .png
             .clone())
-    }
-
-    /// Name of the loaded image, without extension.
-    pub fn image_name(&self) -> Option<String> {
-        self.img
-            .lock()
-            .expect("engine")
-            .as_ref()
-            .map(|i| i.name.clone())
     }
 
     /// Starts vectorising on a new thread and returns the job number; `emit` receives the

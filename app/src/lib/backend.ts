@@ -78,6 +78,9 @@ export interface Events {
 export interface Backend {
   /** Lets the user pick an image; null when cancelled. */
   pickAndOpen(): Promise<ImageInfo | null>;
+  /** Recently opened files, most recent first (desktop only; empty elsewhere). */
+  recent(): Promise<string[]>;
+  openRecent(path: string): Promise<ImageInfo>;
   /** Opens an image the clipboard holds; null when it holds none. */
   paste(): Promise<ImageInfo | null>;
   /** URL of the loaded image, displayable by the webview. */
