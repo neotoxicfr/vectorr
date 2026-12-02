@@ -8,12 +8,20 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+hayro = "0.9.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "tga", "pnm", "ico", "qoi", "rayon"] }
+heifer = { version = "0.10.2", default-features = false, features = ["avif"] }
+jxl-oxide = { version = "0.12.6", features = ["moxcms"] }
 kurbo = "0.13.1"
+psd = "0.3.5"
 rayon = "1.12.0"
 thiserror = "2.0.21"
 tiny-skia = "0.12.0"
 
 [dev-dependencies]
+pdf-writer = "0.15.0"
+heifer = { version = "0.10.2", features = ["encoder"] }
+zune-core = "0.5.4"
+zune-jpegxl = "0.5.3"
 resvg = "0.50.0"
 vtracer = "1.0.0"
