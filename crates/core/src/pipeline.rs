@@ -303,7 +303,7 @@ impl Session {
             };
             c.step(Stage::Segment)?;
             let so = SegOpts {
-                lambda: lerp(3.0, 0.5, d) * tune("seg.lambda", 1.0) as f32,
+                lambda: lerp(2.4, 0.4, d) * tune("seg.lambda", 1.0) as f32,
                 tau: p.purity.tau,
                 min_area: (n * logl(3e-4, 1e-6, d) * tune("seg.min_area", 1.0))
                     .max(lerp(4.0, 1.0, d) as f64)
@@ -316,8 +316,8 @@ impl Session {
                     &p.feat,
                     &seg,
                     &GradOpts {
-                        soft: (2.0 + noise) * tune("grad.soft", 1.0) as f32,
-                        tol: lerp(3.5, 1.5, d) * tune("grad.tol", 1.0) as f32,
+                        soft: (3.0 + 1.5 * noise) * tune("grad.soft", 1.0) as f32,
+                        tol: lerp(3.15, 1.35, d) * tune("grad.tol", 1.0) as f32,
                     },
                 );
                 (m.region, m.nreg, m.paint)

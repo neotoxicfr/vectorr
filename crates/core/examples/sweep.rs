@@ -137,6 +137,11 @@ fn main() {
         mean(&base),
         nodes(&base)
     );
+    if std::env::var_os("SWEEP_DUMP").is_some() {
+        for ((name, _), (s, k)) in inputs.iter().zip(&base) {
+            println!("img {name} {s:.5} {k}");
+        }
+    }
     println!("| seuil | valeur | ΔSSIM ×1e4 | Δnœuds % | pire image | +/− |");
     println!("|---|---:|---:|---:|---|---|");
     for &(name, default, values) in KNOBS.iter().filter(|k| k.0.contains(&filter)) {
