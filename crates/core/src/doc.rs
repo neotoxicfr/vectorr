@@ -69,6 +69,44 @@ pub enum Prim {
 }
 
 impl Prim {
+    /// Signed distance from `q` to the outline (negative inside). Exact for circles and
+    /// rectangles, measured along the ray from the centre for ellipses.
+    pub fn sdf(&self, q: Point) -> f64 {
+        match *self {
+            Prim::Circle { c, r } => q.distance(c) - r,
+            Prim::Ellipse { c, rx, ry, rot } => {
+                let d = q - c;
+                let (cs, sn) = (rot.cos(), rot.sin());
+                let (u, v) = (d.x * cs + d.y * sn, -d.x * sn + d.y * cs);
+                let k = ((u / rx).powi(2) + (v / ry).powi(2)).sqrt();
+                if k < 1e-9 {
+                    -rx.min(ry)
+                } else {
+                    u.hypot(v) * (1.0 - 1.0 / k)
+                }
+            }
+            Prim::Rect { c, w, h, rot, r } => {
+                let d = q - c;
+                let (cs, sn) = (rot.cos(), rot.sin());
+                let (u, v) = (d.x * cs + d.y * sn, -d.x * sn + d.y * cs);
+                let (qx, qy) = (u.abs() - w / 2.0 + r, v.abs() - h / 2.0 + r);
+                qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+            }
+        }
+    }
+
+    /// Length of the outline (Ramanujan's approximation for ellipses).
+    pub fn perimeter(&self) -> f64 {
+        use std::f64::consts::PI;
+        match *self {
+            Prim::Circle { r, .. } => 2.0 * PI * r,
+            Prim::Ellipse { rx, ry, .. } => {
+                PI * (3.0 * (rx + ry) - ((3.0 * rx + ry) * (rx + 3.0 * ry)).sqrt())
+            }
+            Prim::Rect { w, h, r, .. } => 2.0 * (w + h) - (8.0 - 2.0 * PI) * r,
+        }
+    }
+
     /// Scales by `(sx, sy)` about the origin; `None` when the scale is not uniform enough
     /// for the figure to stay of the same kind.
     pub fn scaled(self, sx: f64, sy: f64) -> Option<Prim> {
@@ -104,6 +142,8 @@ pub struct Shape {
     pub stroke: Option<Stroke>,
     /// Set when the path is exactly this figure (the path stays the reference geometry).
     pub prim: Option<Prim>,
+    /// With `prim`: the shape is `prim` minus this figure (a notch, a crescent).
+    pub cut: Option<Prim>,
 }
 
 impl Shape {
@@ -235,6 +275,7 @@ mod tests {
             fill: Some(Paint::Solid(c)),
             stroke: None,
             prim: None,
+            cut: None,
         }
     }
 

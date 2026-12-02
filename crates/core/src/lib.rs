@@ -6,6 +6,7 @@
 
 pub mod centerline;
 pub mod color;
+pub mod complete;
 pub mod decode;
 pub mod doc;
 pub mod export;

@@ -153,6 +153,54 @@ fn samples(c: &Curve, seg: &Seg, o: &FitOpts) -> (Vec<Point>, Vec<bool>, bool) {
                 }
             })
             .collect();
+        // Anti-aliasing cuts a sharp corner at 45° over one sample, which lowers its score
+        // (a right angle scores about 75°): a near-miss whose two sides are straight lines
+        // takes the angle between those lines instead.
+        let at = |i: isize| -> Option<Point> {
+            if c.closed {
+                Some(pts[i.rem_euclid(m as isize) as usize])
+            } else {
+                (i >= 0 && (i as usize) < m).then(|| pts[i as usize])
+            }
+        };
+        let straight = |p: &[Point]| -> Option<(Point, Vec2)> {
+            let (q, d) = line_fit(p)?;
+            p.iter()
+                .all(|&x| d.cross(x - q).abs() <= 0.35)
+                .then_some((q, d))
+        };
+        let score: Vec<f64> = (0..m)
+            .map(|i| {
+                let s = score[i];
+                if s >= o.corner_angle || s < o.corner_angle - 20f64.to_radians() {
+                    return s;
+                }
+                let i = i as isize;
+                let before: Option<Vec<Point>> = (2..=6).rev().map(|j| at(i - j)).collect();
+                let after: Option<Vec<Point>> = (2..=6).map(|j| at(i + j)).collect();
+                let (Some(b), Some(a)) = (before, after) else {
+                    return s;
+                };
+                match (straight(&b), straight(&a)) {
+                    // The two lines must meet at the sample (not the two sides of a thin
+                    // stroke's tip).
+                    (Some((p, mut d)), Some((q, mut e)))
+                        if intersect(p, d, q, e)
+                            .is_some_and(|x| x.distance(pts[i as usize]) < 1.5) =>
+                    {
+                        // Orient both along the walk.
+                        if d.dot(b[b.len() - 1] - b[0]) < 0.0 {
+                            d = -d;
+                        }
+                        if e.dot(a[a.len() - 1] - a[0]) < 0.0 {
+                            e = -e;
+                        }
+                        s.max(d.cross(e).atan2(d.dot(e)).abs())
+                    }
+                    _ => s,
+                }
+            })
+            .collect();
         for i in 0..m {
             if score[i] < o.corner_angle {
                 continue;
@@ -370,9 +418,146 @@ fn arc_run(p: &[Point], tol: f64, out: &mut Vec<PathSeg>) -> bool {
     true
 }
 
+/// Real roots of x³ + a x² + b x + c.
+fn cubic_roots(a: f64, b: f64, c: f64) -> Vec<f64> {
+    let q = (a * a - 3.0 * b) / 9.0;
+    let r = (2.0 * a * a * a - 9.0 * a * b + 27.0 * c) / 54.0;
+    if r * r < q * q * q {
+        let t = (r / (q * q * q).sqrt()).clamp(-1.0, 1.0).acos();
+        let s = -2.0 * q.sqrt();
+        (0..3)
+            .map(|k| s * ((t + std::f64::consts::TAU * k as f64) / 3.0).cos() - a / 3.0)
+            .collect()
+    } else {
+        let e = -(r.abs() + (r * r - q * q * q).sqrt()).cbrt() * r.signum();
+        let f = if e.abs() > 1e-300 { q / e } else { 0.0 };
+        vec![e + f - a / 3.0]
+    }
+}
+
+/// Ellipse through points that may cover only part of it: direct least-squares fit
+/// (Fitzgibbon, Pilu & Fisher 1999, in the numerically stable form of Halír & Flusser 1998),
+/// on centred and scaled data. Axes brought within ±45° like [`closed_prim`].
+pub(crate) fn fit_ellipse(p: &[Point]) -> Option<Prim> {
+    if p.len() < 6 {
+        return None;
+    }
+    let m = p.iter().fold(Vec2::ZERO, |s, q| s + q.to_vec2()) / p.len() as f64;
+    let k = (p.iter().map(|q| (q.to_vec2() - m).hypot2()).sum::<f64>() / p.len() as f64).sqrt();
+    if k < 1e-9 {
+        return None;
+    }
+    let (mut s1, mut s2, mut s3) = ([[0.0; 3]; 3], [[0.0; 3]; 3], [[0.0; 3]; 3]);
+    for q in p {
+        let (x, y) = ((q.x - m.x) / k, (q.y - m.y) / k);
+        let d1 = [x * x, x * y, y * y];
+        let d2 = [x, y, 1.0];
+        for i in 0..3 {
+            for j in 0..3 {
+                s1[i][j] += d1[i] * d1[j];
+                s2[i][j] += d1[i] * d2[j];
+                s3[i][j] += d2[i] * d2[j];
+            }
+        }
+    }
+    // T = -S3⁻¹ S2ᵀ, column by column.
+    let mut t = [[0.0; 3]; 3];
+    for col in 0..3 {
+        let rhs = [-s2[col][0], -s2[col][1], -s2[col][2]];
+        let x = solve3(s3, rhs)?;
+        for row in 0..3 {
+            t[row][col] = x[row];
+        }
+    }
+    let mut mm = s1;
+    for i in 0..3 {
+        for j in 0..3 {
+            mm[i][j] += (0..3).map(|l| s2[i][l] * t[l][j]).sum::<f64>();
+        }
+    }
+    // C1⁻¹ M with C1 = [[0,0,2],[0,-1,0],[2,0,0]].
+    let a = [
+        [mm[2][0] / 2.0, mm[2][1] / 2.0, mm[2][2] / 2.0],
+        [-mm[1][0], -mm[1][1], -mm[1][2]],
+        [mm[0][0] / 2.0, mm[0][1] / 2.0, mm[0][2] / 2.0],
+    ];
+    let tr = a[0][0] + a[1][1] + a[2][2];
+    let minors = a[0][0] * a[1][1] - a[0][1] * a[1][0] + a[0][0] * a[2][2] - a[0][2] * a[2][0]
+        + a[1][1] * a[2][2]
+        - a[1][2] * a[2][1];
+    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    let mut conic = None;
+    for lam in cubic_roots(-tr, minors, -det) {
+        let rows: [[f64; 3]; 3] = std::array::from_fn(|i| {
+            std::array::from_fn(|j| a[i][j] - if i == j { lam } else { 0.0 })
+        });
+        let cross = |u: [f64; 3], v: [f64; 3]| {
+            [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ]
+        };
+        let cands = [
+            cross(rows[0], rows[1]),
+            cross(rows[0], rows[2]),
+            cross(rows[1], rows[2]),
+        ];
+        let v = cands
+            .into_iter()
+            .max_by(|x, y| {
+                let n = |z: &[f64; 3]| z.iter().map(|c| c * c).sum::<f64>();
+                n(x).total_cmp(&n(y))
+            })
+            .unwrap_or([0.0; 3]);
+        if 4.0 * v[0] * v[2] - v[1] * v[1] > 0.0 {
+            conic = Some(v);
+        }
+    }
+    let a1 = conic?;
+    let a2: [f64; 3] = std::array::from_fn(|i| (0..3).map(|j| t[i][j] * a1[j]).sum());
+    let (ca, cb, cc, cd, ce, cf) = (a1[0], a1[1], a1[2], a2[0], a2[1], a2[2]);
+    let den = cb * cb - 4.0 * ca * cc;
+    if den >= 0.0 {
+        return None;
+    }
+    let x0 = (2.0 * cc * cd - cb * ce) / den;
+    let y0 = (2.0 * ca * ce - cb * cd) / den;
+    let f0 = ca * x0 * x0 + cb * x0 * y0 + cc * y0 * y0 + cd * x0 + ce * y0 + cf;
+    // Quadratic form [[A, B/2], [B/2, C]]: eigenvalues and the direction of the smaller one.
+    let (h, d) = (
+        (ca + cc) / 2.0,
+        (((ca - cc) / 2.0).powi(2) + cb * cb / 4.0).sqrt(),
+    );
+    let (l1, l2) = (h - d, h + d);
+    if (l1 * f0 >= 0.0) || (l2 * f0 >= 0.0) {
+        return None;
+    }
+    let (rx, ry) = ((-f0 / l1).sqrt() * k, (-f0 / l2).sqrt() * k);
+    // Eigenvector of l1 (major axis).
+    let mut rot = if cb.abs() > 1e-12 {
+        (l1 - ca).atan2(cb / 2.0)
+    } else if ca <= cc {
+        0.0
+    } else {
+        std::f64::consts::FRAC_PI_2
+    };
+    let (mut rx, mut ry) = (rx, ry);
+    rot = (rot + std::f64::consts::FRAC_PI_2).rem_euclid(std::f64::consts::PI)
+        - std::f64::consts::FRAC_PI_2;
+    if rot.abs() > std::f64::consts::FRAC_PI_4 {
+        std::mem::swap(&mut rx, &mut ry);
+        rot -= std::f64::consts::FRAC_PI_2.copysign(rot);
+    }
+    let c = Point::new(x0 * k + m.x, y0 * k + m.y);
+    (rx.is_finite() && ry.is_finite()).then_some(Prim::Ellipse { c, rx, ry, rot })
+}
+
 /// Ellipse with the same area moments as the polygon `p`, kept if every sample lies within
 /// `tol` of it; nearly round ones become circles.
-fn closed_prim(p: &[Point], tol: f64) -> Option<Prim> {
+pub(crate) fn closed_prim(p: &[Point], tol: f64) -> Option<Prim> {
     let n = p.len();
     if n < 8 {
         return None;
@@ -439,7 +624,7 @@ fn closed_prim(p: &[Point], tol: f64) -> Option<Prim> {
 }
 
 /// Path segments of a primitive, starting and ending at its first point.
-fn prim_segs(pr: Prim, tol: f64) -> Vec<PathSeg> {
+pub(crate) fn prim_segs(pr: Prim, tol: f64) -> Vec<PathSeg> {
     let path = match pr {
         Prim::Circle { c, r } => kurbo::Circle::new(c, r).to_path(tol * 0.25),
         Prim::Ellipse { c, rx, ry, rot } => {
@@ -575,7 +760,7 @@ fn fit_curve(c: &Curve, seg: &Seg, o: &FitOpts) -> (Vec<PathSeg>, Option<Prim>) 
 /// within `tol`. Orientation: length-weighted circular mean of the edge directions modulo
 /// 90°; size: bounding box in that frame; corner radius: best fit of the rounded-box
 /// distance function.
-fn rect_prim(p: &[Point], tol: f64) -> Option<Prim> {
+pub(crate) fn rect_prim(p: &[Point], tol: f64) -> Option<Prim> {
     let n = p.len();
     if n < 8 {
         return None;
@@ -600,7 +785,7 @@ fn rect_prim(p: &[Point], tol: f64) -> Option<Prim> {
     rect_at(p, rot, tol)
 }
 
-fn rect_at(p: &[Point], rot: f64, tol: f64) -> Option<Prim> {
+pub(crate) fn rect_at(p: &[Point], rot: f64, tol: f64) -> Option<Prim> {
     let (cs, sn) = (rot.cos(), rot.sin());
     let local: Vec<(f64, f64)> = p
         .iter()
@@ -781,7 +966,10 @@ mod tests {
         // Nearly upright, sharp: snapped to upright, no radius.
         match rect_prim(&rounded(c, 50.0, 30.0, 0.004, 0.0), 0.5) {
             Some(Prim::Rect { w, h, rot, r, .. }) => {
-                assert!((w - 50.0).abs() < 0.25 && (h - 30.0).abs() < 0.25, "{w} {h}");
+                assert!(
+                    (w - 50.0).abs() < 0.25 && (h - 30.0).abs() < 0.25,
+                    "{w} {h}"
+                );
                 assert_eq!((rot, r), (0.0, 0.0));
             }
             other => panic!("{other:?}"),
@@ -799,6 +987,31 @@ mod tests {
         // A square rounded almost into a circle is left alone; a pill is kept.
         assert_eq!(rect_prim(&rounded(c, 30.0, 30.0, 0.0, 14.0), 0.5), None);
         assert!(rect_prim(&rounded(c, 60.0, 20.0, 0.0, 10.0), 0.5).is_some());
+    }
+
+    #[test]
+    fn ellipse_from_a_third_of_its_outline() {
+        let c = Point::new(200.0, 120.0);
+        let all = ring(c, 60.0, 25.0, 0.6, 300, 0.0);
+        let part = &all[..100];
+        match fit_ellipse(part) {
+            Some(Prim::Ellipse { c: k, rx, ry, rot }) => {
+                assert!(k.distance(c) < 0.01, "{k:?}");
+                assert!(
+                    (rx - 60.0).abs() < 0.01 && (ry - 25.0).abs() < 0.01,
+                    "{rx} {ry}"
+                );
+                assert!((rot - 0.6).abs() < 1e-4, "{rot}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Major axis vertical: axes swapped, upright.
+        match fit_ellipse(&ring(c, 20.0, 40.0, 0.0, 200, 0.0)[..90]) {
+            Some(Prim::Ellipse { rx, ry, rot, .. }) => {
+                assert!((rx - 20.0).abs() < 0.01 && (ry - 40.0).abs() < 0.01 && rot.abs() < 1e-6);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

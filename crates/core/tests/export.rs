@@ -24,12 +24,14 @@ fn doc() -> VectorDoc {
                 fill: Some(Paint::Solid([200, 30, 30, 255])),
                 stroke: None,
                 prim: None,
+                cut: None,
             },
             Shape {
                 path: ring,
                 fill: Some(Paint::Solid([30, 90, 200, 128])),
                 stroke: None,
                 prim: None,
+                cut: None,
             },
             Shape {
                 path: grad,
@@ -53,6 +55,7 @@ fn doc() -> VectorDoc {
                 }),
                 stroke: None,
                 prim: None,
+                cut: None,
             },
             Shape {
                 path: open,
@@ -62,6 +65,7 @@ fn doc() -> VectorDoc {
                     color: [10, 10, 10, 255],
                 }),
                 prim: None,
+                cut: None,
             },
         ],
         palette: vec![[200, 30, 30, 255]],
@@ -266,12 +270,14 @@ fn primitives_are_written_natively() {
         path: Circle::new(c, r).to_path(0.01),
         fill: Some(Paint::Solid([200, 30, 30, 255])),
         stroke: None,
+        cut: None,
         prim: Some(Prim::Circle { c: c.into(), r }),
     };
     let ellipse = Shape {
         path: kurbo::Ellipse::new((150.0, 50.0), (40.0, 20.0), 0.5).to_path(0.01),
         fill: Some(Paint::Solid([30, 30, 200, 255])),
         stroke: None,
+        cut: None,
         prim: Some(Prim::Ellipse {
             c: (150.0, 50.0).into(),
             rx: 40.0,
@@ -283,6 +289,7 @@ fn primitives_are_written_natively() {
         path: Rect::new(10.0, 70.0, 40.0, 90.0).to_path(0.1),
         fill: Some(Paint::Solid([30, 200, 30, 255])),
         stroke: None,
+        cut: None,
         prim: Some(Prim::Rect {
             c: (25.0, 80.0).into(),
             w: 30.0,

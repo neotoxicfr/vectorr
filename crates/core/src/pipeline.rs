@@ -2,14 +2,14 @@
 //! slider only recomputes the stages it affects.
 
 use crate::doc::{Paint, Shape, VectorDoc};
-use crate::fit::{FitOpts, fit_all, loop_path};
+use crate::fit::{FitOpts, fit_all, loop_path, prim_segs, push_seg};
 use crate::gradient::{self, GradOpts};
 use crate::palette::{Feat, PaletteOpts, Purity, estimate, purity};
 use crate::raster::Raster;
 use crate::segment::{Seg, SegOpts, segment};
 use crate::topo::{OUT, Topo, build};
 use crate::{Error, color};
-use kurbo::{Affine, BezPath};
+use kurbo::{Affine, BezPath, ParamCurve};
 use rayon::prelude::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -428,7 +428,15 @@ fn assemble(
     };
 
     let scale = Affine::scale_non_uniform(ow as f64 / w as f64, oh as f64 / h as f64);
-    let mut items: Vec<(f64, Shape)> = (0..nreg)
+    let (sx, sy) = (scale.as_coeffs()[0], scale.as_coeffs()[3]);
+    let tol = logl(0.2, 1.5, s.smoothness);
+    // Stacked mode only: there a shape drawn later hides the completed part.
+    let done = if s.stacking == Stacking::Stacked {
+        crate::complete::complete(&g.topo, &g.region, &curves.segs, &hidden, tol)
+    } else {
+        vec![None; nreg]
+    };
+    let mut items: Vec<(f64, usize, Vec<u32>, Shape)> = (0..nreg)
         .into_par_iter()
         .filter(|&r| !hidden[r])
         .filter_map(|r| {
@@ -443,12 +451,38 @@ fn assemble(
                     holes += 1;
                 }
             }
-            path.apply_affine(scale);
             // A single closed curve with no hole drawn is exactly its primitive.
-            let prim = match (outer.parts.as_slice(), holes) {
-                ([(ci, _)], 0) => curves.prims[*ci as usize]
-                    .and_then(|p| p.scaled(scale.as_coeffs()[0], scale.as_coeffs()[3])),
+            let mut prim = match (outer.parts.as_slice(), holes) {
+                ([(ci, _)], 0) => curves.prims[*ci as usize],
                 _ => None,
+            };
+            let mut fronts = Vec::new();
+            let mut cut = None;
+            if holes == 0
+                && let Some(cp) = &done[r]
+            {
+                // A difference keeps its traced outline; a whole figure takes the exact one.
+                if cp.cut.is_none() {
+                    let segs = prim_segs(cp.prim, tol);
+                    path = BezPath::new();
+                    path.move_to(segs[0].start());
+                    for sg in segs {
+                        push_seg(&mut path, sg);
+                    }
+                    path.close_path();
+                }
+                prim = Some(cp.prim);
+                cut = cp.cut;
+                fronts = cp.fronts.clone();
+            }
+            path.apply_affine(scale);
+            let prim = prim.and_then(|p| p.scaled(sx, sy));
+            let cut = cut.and_then(|p| p.scaled(sx, sy));
+            // A difference whose cut did not survive scaling is no longer exact.
+            let prim = if cut.is_none() && done[r].as_ref().is_some_and(|c| c.cut.is_some()) {
+                None
+            } else {
+                prim
             };
             let fill = match &g.paint[r] {
                 Some(p) => scale_paint(p, scale),
@@ -456,16 +490,41 @@ fn assemble(
             };
             Some((
                 outer.area,
+                r,
+                fronts,
                 Shape {
                     path,
                     fill: Some(fill),
                     stroke: None,
                     prim,
+                    cut,
                 },
             ))
         })
         .collect();
     items.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // A completed shape goes just below the first of the shapes that hide part of it.
+    for _ in 0..3 {
+        let mut moved = false;
+        for k in 0..items.len() {
+            if items[k].2.is_empty() {
+                continue;
+            }
+            let first = items
+                .iter()
+                .position(|it| items[k].2.contains(&(it.1 as u32)));
+            if let Some(f) = first
+                && f < k
+            {
+                let it = items.remove(k);
+                items.insert(f, it);
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
     let mut palette: Vec<[u8; 4]> = Vec::new();
     for f in &g.pal {
         let c = feat_to_rgba(f);
@@ -476,7 +535,7 @@ fn assemble(
     let mut doc = VectorDoc {
         w: ow,
         h: oh,
-        shapes: items.into_iter().map(|x| x.1).collect(),
+        shapes: items.into_iter().map(|x| x.3).collect(),
         palette,
         ..Default::default()
     };

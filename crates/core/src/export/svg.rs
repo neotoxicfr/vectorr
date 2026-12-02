@@ -111,6 +111,51 @@ pub fn path_data(p: &kurbo::BezPath, prec: usize) -> String {
 }
 
 /// Writes the document as SVG. `compact` drops whitespace and lowers precision.
+/// A figure as an SVG element with the given attributes.
+fn prim_elem(p: &Prim, attrs: &str, prec: usize) -> String {
+    let rotate = |deg: f64, c: kurbo::Point| {
+        if deg.abs() < 1e-3 {
+            String::new()
+        } else {
+            format!(
+                r#" transform="rotate({} {} {})""#,
+                num(deg, 3),
+                num(c.x, prec),
+                num(c.y, prec)
+            )
+        }
+    };
+    match *p {
+        Prim::Circle { c, r } => format!(
+            r#"<circle {attrs} cx="{}" cy="{}" r="{}"/>"#,
+            num(c.x, prec),
+            num(c.y, prec),
+            num(r, prec)
+        ),
+        Prim::Ellipse { c, rx, ry, rot } => format!(
+            r#"<ellipse {attrs} cx="{}" cy="{}" rx="{}" ry="{}"{}/>"#,
+            num(c.x, prec),
+            num(c.y, prec),
+            num(rx, prec),
+            num(ry, prec),
+            rotate(rot.to_degrees(), c)
+        ),
+        Prim::Rect { c, w, h, rot, r } => format!(
+            r#"<rect {attrs} x="{}" y="{}" width="{}" height="{}"{}{}/>"#,
+            num(c.x - w / 2.0, prec),
+            num(c.y - h / 2.0, prec),
+            num(w, prec),
+            num(h, prec),
+            if r > 0.0 {
+                format!(r#" rx="{}""#, num(r, prec))
+            } else {
+                String::new()
+            },
+            rotate(rot.to_degrees(), c)
+        ),
+    }
+}
+
 pub fn write(doc: &VectorDoc, compact: bool) -> String {
     write_with(doc, compact, false)
 }
@@ -206,56 +251,19 @@ fn write_with(doc: &VectorDoc, compact: bool, keyed: bool) -> String {
                 num(st.width as f64, prec)
             );
         }
-        match sh.prim {
-            Some(Prim::Circle { c, r }) => {
-                let _ = write!(
-                    s,
-                    r#"<circle {attrs} cx="{}" cy="{}" r="{}"/>{nl}"#,
-                    num(c.x, prec),
-                    num(c.y, prec),
-                    num(r, prec)
-                );
-            }
-            Some(Prim::Ellipse { c, rx, ry, rot }) => {
-                let (cx, cy) = (num(c.x, prec), num(c.y, prec));
-                let deg = rot.to_degrees();
-                let tf = if deg.abs() < 1e-3 {
-                    String::new()
-                } else {
-                    format!(r#" transform="rotate({} {cx} {cy})""#, num(deg, 3))
-                };
-                let _ = write!(
-                    s,
-                    r#"<ellipse {attrs} cx="{cx}" cy="{cy}" rx="{}" ry="{}"{tf}/>{nl}"#,
-                    num(rx, prec),
-                    num(ry, prec)
-                );
-            }
-            Some(Prim::Rect { c, w, h, rot, r }) => {
-                let deg = rot.to_degrees();
-                let tf = if deg.abs() < 1e-3 {
-                    String::new()
-                } else {
-                    format!(
-                        r#" transform="rotate({} {} {})""#,
-                        num(deg, 3),
-                        num(c.x, prec),
-                        num(c.y, prec)
-                    )
-                };
-                let rx = if r > 0.0 {
-                    format!(r#" rx="{}""#, num(r, prec))
-                } else {
-                    String::new()
-                };
-                let _ = write!(
-                    s,
-                    r#"<rect {attrs} x="{}" y="{}" width="{}" height="{}"{rx}{tf}/>{nl}"#,
-                    num(c.x - w / 2.0, prec),
-                    num(c.y - h / 2.0, prec),
-                    num(w, prec),
-                    num(h, prec)
-                );
+        if let (Some(_), Some(cut)) = (&sh.prim, &sh.cut) {
+            let _ = write!(
+                defs,
+                r##"<mask id="m{i}" maskUnits="userSpaceOnUse" x="0" y="0" width="{w}" height="{h}"><rect width="{w}" height="{h}" fill="#fff"/>{}</mask>"##,
+                prim_elem(cut, r##"fill="#000""##, prec),
+                w = doc.w,
+                h = doc.h
+            );
+            let _ = write!(attrs, r#" mask="url(#m{i})""#);
+        }
+        match &sh.prim {
+            Some(p) => {
+                let _ = write!(s, "{}{nl}", prim_elem(p, &attrs, prec));
             }
             None => {
                 let _ = write!(

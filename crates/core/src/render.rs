@@ -125,6 +125,7 @@ mod tests {
                 fill: Some(Paint::Solid([10, 200, 30, 255])),
                 stroke: None,
                 prim: None,
+                cut: None,
             }],
             ..Default::default()
         };

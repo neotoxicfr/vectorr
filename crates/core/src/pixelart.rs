@@ -960,6 +960,7 @@ pub fn vectorize(src: &Raster, s: &Settings) -> Result<VectorDoc, Error> {
             fill: Some(Paint::Solid(colours[r])),
             stroke: None,
             prim: None,
+            cut: None,
         })
         .collect();
     let mut per_colour: HashMap<[u8; 4], usize> = HashMap::new();
