@@ -82,6 +82,63 @@ fn circle_hidden_under_a_square_is_completed_below_it() {
     assert!(ci < sq, "the circle must be drawn below the square");
 }
 
+/// A straight edge at a sub-pixel position gives a whole line of one blend colour: it must
+/// not read as pixel art (blend lines kept as shapes) nor shift the figure.
+#[test]
+fn rectangle_with_sub_pixel_edges_keeps_its_size() {
+    let (x0, y0, x1, y1) = (20.3, 30.6, 90.2, 80.5);
+    let rect = move |x: f64, y: f64| (x0..x1).contains(&x) && (y0..y1).contains(&y);
+    let all = |_: f64, _: f64| true;
+    let doc = run(render_ss(
+        120,
+        120,
+        &[(&all, [255, 255, 255]), (&rect, [30, 30, 30])],
+        16,
+    ));
+    assert_eq!(doc.shapes.len(), 2, "background and rectangle only");
+    let Some(Prim::Rect { c, w, h, .. }) = doc.shapes.iter().find_map(|s| {
+        (s.key_color() == Some([30, 30, 30, 255]))
+            .then_some(s.prim)
+            .flatten()
+    }) else {
+        panic!("rectangle not recognised");
+    };
+    assert!(
+        c.distance(((x0 + x1) / 2.0, (y0 + y1) / 2.0).into()) < 0.1
+            && (w - (x1 - x0)).abs() < 0.1
+            && (h - (y1 - y0)).abs() < 0.1,
+        "{c:?} {w} {h}"
+    );
+}
+
+/// The anti-aliased rim of a saturated figure (a gamma sRGB mix, curved in OKLab) is not a
+/// colour of its own.
+#[test]
+fn saturated_circle_rim_is_a_blend() {
+    for (dx, dy) in [(0.0, 0.0), (0.5, 0.25)] {
+        let (cx, cy) = (60.0 + dx, 60.0 + dy);
+        let d = disc(cx, cy, 40.0);
+        let all = |_: f64, _: f64| true;
+        let doc = run(render_ss(
+            120,
+            120,
+            &[(&all, [20, 40, 120]), (&d, [230, 200, 40])],
+            16,
+        ));
+        let Some(Prim::Circle { c, r }) = doc
+            .shapes
+            .iter()
+            .find_map(|s| s.prim.filter(|p| matches!(p, Prim::Circle { .. })))
+        else {
+            panic!("circle not recognised at offset ({dx}, {dy})");
+        };
+        assert!(
+            c.distance((cx, cy).into()) < 0.05 && (r - 40.0).abs() < 0.05,
+            "{c:?} {r}"
+        );
+    }
+}
+
 #[test]
 fn crescent_is_a_circle_minus_a_circle() {
     let big = disc(100.0, 90.0, 60.0);

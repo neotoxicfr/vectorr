@@ -34,9 +34,27 @@ pub struct Stats {
     pub thick: f64,
 }
 
+/// Whether `p` is a mix of `a` and `b` (8-bit, same weight on every channel within ±3).
+fn is_mix(p: [u8; 4], a: [u8; 4], b: [u8; 4]) -> bool {
+    let (mut num, mut den) = (0.0, 0.0);
+    for k in 0..4 {
+        let d = a[k] as f64 - b[k] as f64;
+        num += (p[k] as f64 - b[k] as f64) * d;
+        den += d * d;
+    }
+    if den < 30.0 * 30.0 {
+        return false;
+    }
+    let t = num / den;
+    (0.08..=0.92).contains(&t)
+        && (0..4)
+            .all(|k| (p[k] as f64 - (b[k] as f64 + t * (a[k] as f64 - b[k] as f64))).abs() <= 3.0)
+}
+
 /// Share of soft steps: between two different common colours (each on at least 4 pixels and
-/// 0.2 % of the image), a pixel of a third, uncommon colour (an anti-aliasing blend). Pixel
-/// art steps straight from one colour to the other, or through a common one (an outline).
+/// 0.2 % of the image), a pixel of a third colour that is uncommon or an exact mix of the two
+/// (an anti-aliasing blend; a straight edge at a sub-pixel position gives a whole line of one
+/// mix). Pixel art steps straight from one colour to the other, or through an outline colour.
 fn soft_edges(keys: &[[u8; 4]], w: usize, h: usize) -> f64 {
     let mut count: HashMap<[u8; 4], usize> = HashMap::new();
     for &k in keys {
@@ -51,7 +69,7 @@ fn soft_edges(keys: &[[u8; 4]], w: usize, h: usize) -> f64 {
             let mut step = |a: [u8; 4], b: [u8; 4]| {
                 if a != b && common(a) && common(b) {
                     all += 1;
-                    if p != a && p != b && !common(p) {
+                    if p != a && p != b && (!common(p) || is_mix(p, a, b)) {
                         soft += 1;
                     }
                 }

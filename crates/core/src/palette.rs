@@ -12,6 +12,7 @@
 //! 4. Centres that are only blends of two other centres (seen mostly on edges) are dropped.
 //! 5. Final centres are the mean of their pure pixels.
 
+use crate::color::{linear_to_oklab, linear_to_srgb_f, oklab_to_linear, srgb_to_linear_f};
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -246,7 +247,24 @@ fn seg_dist(p: &Feat, a: &Feat, b: &Feat) -> f32 {
         0.0
     };
     let q: Feat = std::array::from_fn(|k| a[k] + t * ab[k]);
-    fdist2(p, &q).sqrt()
+    let d = fdist2(p, &q).sqrt();
+    // Images are anti-aliased in gamma sRGB, where the mix of two saturated colours is a curve
+    // in OKLab: also measure against that mix (opaque colours).
+    if p[3] < 0.99 || a[3] < 0.99 || b[3] < 0.99 {
+        return d;
+    }
+    let g = |c: &Feat| oklab_to_linear([c[0], c[1], c[2]]).map(linear_to_srgb_f);
+    let (gp, ga, gb) = (g(p), g(a), g(b));
+    let gab: [f32; 3] = std::array::from_fn(|k| gb[k] - ga[k]);
+    let l2: f32 = gab.iter().map(|v| v * v).sum();
+    if l2 <= 0.0 {
+        return d;
+    }
+    let t = ((0..3).map(|k| (gp[k] - ga[k]) * gab[k]).sum::<f32>() / l2).clamp(0.0, 1.0);
+    let m = linear_to_oklab(std::array::from_fn(|k| {
+        srgb_to_linear_f(ga[k] + t * gab[k])
+    }));
+    d.min(fdist2(p, &[m[0], m[1], m[2], 1.0]).sqrt())
 }
 
 /// Estimates the palette. Returns centres sorted by support (largest first).
