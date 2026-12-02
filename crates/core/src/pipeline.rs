@@ -309,8 +309,8 @@ impl Session {
                     .max(lerp(4.0, 1.0, d) as f64)
                     .round() as u32,
             };
-            let seg = segment(&p.feat, w, h, &pal, &so);
-            let (region, nreg, paint) = if s.gradients {
+            let mut seg = segment(&p.feat, w, h, &pal, &so);
+            let (region, nreg, paint, reg_label) = if s.gradients {
                 let noise = p.purity.tau * 100.0 * 0.5;
                 let m = gradient::merge(
                     &p.feat,
@@ -320,18 +320,24 @@ impl Session {
                         tol: lerp(3.15, 1.35, d) * tune("grad.tol", 1.0) as f32,
                     },
                 );
-                (m.region, m.nreg, m.paint)
+                gradient::ramp_edges(
+                    &p.feat,
+                    &mut seg,
+                    &m.region,
+                    &m.paint,
+                    &m.label,
+                    &pal,
+                    p.purity.tau,
+                );
+                (m.region, m.nreg, m.paint, m.label)
             } else {
                 (
                     seg.region.clone(),
                     seg.regions.len(),
                     vec![None; seg.regions.len()],
+                    seg.regions.iter().map(|r| r.label).collect(),
                 )
             };
-            let mut reg_label = vec![0u16; nreg];
-            for (i, &r) in region.iter().enumerate() {
-                reg_label[r as usize] = seg.label[i];
-            }
             c.step(Stage::Trace)?;
             let topo = build(&region, nreg, w, h, &seg.diag);
             self.segmented = Some(Segmented {

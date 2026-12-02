@@ -34,6 +34,8 @@ pub struct Merged {
     pub region: Vec<u32>,
     pub nreg: usize,
     pub paint: Vec<Option<Paint>>,
+    /// Palette colour of each region (meaningful where `paint` is `None`).
+    pub label: Vec<u16>,
 }
 
 const NB: usize = 4; // basis: 1, x, y, q = x² + y²
@@ -162,6 +164,7 @@ pub fn merge(f: &[Feat], seg: &Seg, o: &GradOpts) -> Merged {
     let scale = 1.0 / (w.max(h) as f64);
     let mut mom = vec![Mom::default(); nreg];
     let mut opaque = vec![true; nreg];
+    let mut blended = vec![0u32; nreg];
     for (i, &r) in seg.region.iter().enumerate() {
         let p = &f[i];
         if p[3] < 0.99 {
@@ -169,6 +172,7 @@ pub fn merge(f: &[Feat], seg: &Seg, o: &GradOpts) -> Merged {
         }
         // Blended edge pixels would read as a ramp towards the neighbour: left out.
         if seg.partner[i] != NO_PARTNER {
+            blended[r as usize] += 1;
             continue;
         }
         let (x, y) = (
@@ -329,10 +333,273 @@ pub fn merge(f: &[Feat], seg: &Seg, o: &GradOpts) -> Merged {
             ));
         }
     }
+    // Second pass: neighbouring ramps that share their geometry are one ramp with several stops,
+    // cut in two because the merge model (plane or quadric) cannot follow a change of slope.
+    // Their union is refitted along the common geometry and kept if still within tolerance.
+    let mut pairs = Vec::new();
+    for r in 0..nreg as u32 {
+        if find(r) != r {
+            continue;
+        }
+        for (&nb, &(s, k)) in &adj[r as usize] {
+            if nb > r && k > 0.0 && s / k <= soft && find(nb) == nb {
+                pairs.push((id[r as usize], id[nb as usize]));
+            }
+        }
+    }
+    let mut gp: Vec<u32> = (0..n as u32).collect();
+    let root = |gp: &[u32], mut g: u32| {
+        while gp[g as usize] != g {
+            g = gp[g as usize];
+        }
+        g as usize
+    };
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &(a, b) in &pairs {
+            let (a, b) = (root(&gp, a), root(&gp, b));
+            if a == b {
+                continue;
+            }
+            let (na, nb) = (pix[a].len() as f64, pix[b].len() as f64);
+            let mut all = pix[a].clone();
+            all.extend_from_slice(&pix[b]);
+            let fit = match (&paint[a], &paint[b]) {
+                (Some(Paint::Radial { c: ca, .. }), Some(Paint::Radial { c: cb, .. }))
+                    if ca.distance(*cb) < 3.0 =>
+                {
+                    let c = (ca.to_vec2() * na + cb.to_vec2() * nb) / (na + nb);
+                    radial_paint(f, w, &all, c.x, c.y, tol)
+                }
+                (
+                    Some(Paint::Linear { p0: a0, p1: a1, .. }),
+                    Some(Paint::Linear { p0: b0, p1: b1, .. }),
+                ) => {
+                    let (da, mut db) = ((*a1 - *a0).normalize(), (*b1 - *b0).normalize());
+                    if da.dot(db) < 0.0 {
+                        db = -db;
+                    }
+                    let d = (da * na + db * nb).normalize();
+                    (da.cross(db).abs() < 2f64.to_radians().sin() && d.is_finite())
+                        .then(|| linear_paint(f, w, &all, d.x, d.y, tol))
+                }
+                _ => None,
+            };
+            if let Some((err, p)) = fit
+                && err <= tol
+            {
+                gp[b] = a as u32;
+                pix[a] = all;
+                pix[b] = Vec::new();
+                paint[a] = Some(p);
+                paint[b] = None;
+                changed = true;
+            }
+        }
+    }
+    let mut region: Vec<u32> = region.iter().map(|&g| root(&gp, g) as u32).collect();
+    // Specks on the edge of a ramp: blended edge pixels whose colour (ramp colour mixed with the
+    // neighbour) matches no palette colour pair, left as tiny regions that jag the outline.
+    // Each of their pixels goes to the touching group of closest colour, from the outside in.
+    let is_ramp =
+        |p: &Option<Paint>| matches!(p, Some(Paint::Linear { .. } | Paint::Radial { .. }));
+    let mut speck = vec![false; n];
+    for r in 0..nreg as u32 {
+        let (ri, area) = (r as usize, seg.regions[r as usize].area);
+        if find(r) == r
+            && members[ri] == 1
+            && area <= 16
+            && blended[ri] * 2 >= area
+            && root(&gp, id[ri]) == id[ri] as usize
+            && paint[id[ri] as usize].is_none()
+            && adj[ri]
+                .keys()
+                .any(|&k| is_ramp(&paint[root(&gp, id[k as usize])]))
+        {
+            speck[id[ri] as usize] = true;
+        }
+    }
+    let mut todo: Vec<usize> = (0..w * h).filter(|&i| speck[region[i] as usize]).collect();
+    while !todo.is_empty() {
+        let mut set = Vec::new();
+        todo.retain(|&i| {
+            let (x, y) = (i % w, i / w);
+            let mut best = (f32::MAX, u32::MAX);
+            for (j, ok) in [
+                (i.wrapping_sub(1), x > 0),
+                (i + 1, x + 1 < w),
+                (i.wrapping_sub(w), y > 0),
+                (i + w, y + 1 < h),
+            ] {
+                if ok && !speck[region[j] as usize] {
+                    let d = delta_e(lab_of(&f[i]), lab_of(&f[j]));
+                    if d < best.0 {
+                        best = (d, region[j]);
+                    }
+                }
+            }
+            if best.1 == u32::MAX {
+                return true;
+            }
+            set.push((i, best.1));
+            false
+        });
+        if set.is_empty() {
+            break; // isolated specks: left as they are
+        }
+        for (i, g) in set {
+            region[i] = g;
+        }
+    }
+    // Compact the surviving groups.
+    let mut used = vec![false; n];
+    for &g in &region {
+        used[g as usize] = true;
+    }
+    let mut nid = vec![u32::MAX; n];
+    let mut npaint = Vec::new();
+    let mut label = Vec::new();
+    let mut first = vec![u32::MAX; n];
+    for r in 0..nreg as u32 {
+        let g = id[find(r) as usize] as usize;
+        if first[g] == u32::MAX {
+            first[g] = r;
+        }
+    }
+    for g in 0..n {
+        if used[g] {
+            nid[g] = npaint.len() as u32;
+            npaint.push(paint[g].take());
+            label.push(seg.regions[first[g] as usize].label);
+        }
+    }
+    let region = region.iter().map(|&g| nid[g as usize]).collect();
     Merged {
         region,
-        nreg: n,
-        paint,
+        nreg: npaint.len(),
+        paint: npaint,
+        label,
+    }
+}
+
+/// Colour (OKLab) of a ramp paint at pixel position (x, y).
+fn eval(p: &Paint, x: f64, y: f64) -> Option<[f32; 3]> {
+    let (t, stops) = match p {
+        Paint::Linear { p0, p1, stops } => {
+            let d = *p1 - *p0;
+            (
+                (Point::new(x, y) - *p0).dot(d) / d.hypot2().max(1e-12),
+                stops,
+            )
+        }
+        Paint::Radial { c, r, stops } => (Point::new(x, y).distance(*c) / r.max(1e-12), stops),
+        Paint::Solid(_) => return None,
+    };
+    let t = t.clamp(0.0, 1.0) as f32;
+    let k = stops
+        .partition_point(|s| s.offset <= t)
+        .clamp(1, stops.len().max(2) - 1);
+    let (a, b) = (stops.get(k - 1)?, stops.get(k)?);
+    let u = ((t - a.offset) / (b.offset - a.offset).max(1e-6)).clamp(0.0, 1.0);
+    let g = [0, 1, 2]
+        .map(|c| (a.color[c] as f32 + (b.color[c] as f32 - a.color[c] as f32) * u) / 255.0);
+    Some(gamma_to_lab(g))
+}
+
+/// Anti-aliased edges between a ramp and a flat colour: the segmentation explains an edge pixel
+/// as a mix of two *palette* colours, but the ramp colour there is usually not one of them (JPEG
+/// noise makes it worse), so the edge falls back to the pixel staircase. Each pixel along such an
+/// edge is projected on the segment between the flat colour and the local ramp colour, which
+/// gives its coverage back.
+pub fn ramp_edges(
+    f: &[Feat],
+    seg: &mut Seg,
+    region: &[u32],
+    paint: &[Option<Paint>],
+    label: &[u16],
+    pal: &[Feat],
+    tau: f32,
+) {
+    let (w, h) = (seg.w, seg.h);
+    let is_ramp = |r: u32| {
+        matches!(
+            paint[r as usize],
+            Some(Paint::Linear { .. } | Paint::Radial { .. })
+        )
+    };
+    let flat = |r: u32| paint[r as usize].is_none();
+    let max_res = (2.0 * tau).max(0.02);
+    // Specks handed to a flat group keep their old palette label: align them.
+    for (i, &r) in region.iter().enumerate() {
+        if flat(r) {
+            seg.label[i] = label[r as usize];
+        }
+    }
+    let mut upd = Vec::new();
+    for i in 0..w * h {
+        let (x, y) = (i % w, i / w);
+        let ri = region[i];
+        for (j, ok) in [
+            (i.wrapping_sub(1), x > 0),
+            (i + 1, x + 1 < w),
+            (i.wrapping_sub(w), y > 0),
+            (i + w, y + 1 < h),
+        ] {
+            if !ok {
+                continue;
+            }
+            let rj = region[j];
+            // (ramp group, flat group, flat label) on the two sides of this pixel's edge.
+            let (ramp, flat_lab, ramp_side) = if is_ramp(ri) && flat(rj) {
+                (ri, label[rj as usize], true)
+            } else if flat(ri) && is_ramp(rj) {
+                (rj, label[ri as usize], false)
+            } else {
+                continue;
+            };
+            let Some(c) = paint[ramp as usize]
+                .as_ref()
+                .and_then(|p| eval(p, x as f64 + 0.5, y as f64 + 0.5))
+            else {
+                continue;
+            };
+            let p = &pal[flat_lab as usize];
+            let (pf, v) = ([p[0], p[1], p[2]], lab_of(&f[i]));
+            let d = [0, 1, 2].map(|k| c[k] - pf[k]);
+            let dd: f32 = d.iter().map(|x| x * x).sum();
+            if dd < (3.0 * max_res) * (3.0 * max_res) {
+                continue; // the two colours are too close to tell a mix
+            }
+            let a =
+                ([0, 1, 2].map(|k| (v[k] - pf[k]) * d[k]).iter().sum::<f32>() / dd).clamp(0.0, 1.0);
+            let res: f32 = [0, 1, 2]
+                .map(|k| v[k] - pf[k] - a * d[k])
+                .iter()
+                .map(|x| x * x)
+                .sum::<f32>()
+                .sqrt();
+            if res > max_res {
+                continue;
+            }
+            // Coverage of this pixel's own side, the partner is the other side's label.
+            let (own, partner) = if ramp_side {
+                (a, flat_lab)
+            } else {
+                (1.0 - a, seg.label[j])
+            };
+            upd.push((i, own, partner));
+            break;
+        }
+    }
+    for (i, own, partner) in upd {
+        if own >= 0.97 {
+            seg.own[i] = 1.0;
+            seg.partner[i] = NO_PARTNER;
+        } else {
+            seg.own[i] = own.max(0.03);
+            seg.partner[i] = partner;
+        }
     }
 }
 
@@ -434,8 +701,79 @@ fn stops_along(f: &[Feat], pix: &[u32], t: &[f64], tol: f64) -> (f64, f64, Vec<S
     (t0, t1, stops, (se / pix.len().max(1) as f64).sqrt())
 }
 
+fn pos(w: usize, i: u32) -> (f64, f64) {
+    ((i as usize % w) as f64 + 0.5, (i as usize / w) as f64 + 0.5)
+}
+
+/// Linear gradient along the unit direction (dx, dy): RMS error and paint.
+fn linear_paint(f: &[Feat], w: usize, pix: &[u32], dx: f64, dy: f64, tol: f64) -> (f64, Paint) {
+    let t: Vec<f64> = pix
+        .iter()
+        .map(|&i| {
+            let (x, y) = pos(w, i);
+            x * dx + y * dy
+        })
+        .collect();
+    let (t0, t1, stops, err) = stops_along(f, pix, &t, tol);
+    (
+        err,
+        Paint::Linear {
+            p0: Point::new(dx * t0, dy * t0),
+            p1: Point::new(dx * t1, dy * t1),
+            stops,
+        },
+    )
+}
+
+/// Radial gradient around (cx, cy): RMS error and paint.
+fn radial_paint(
+    f: &[Feat],
+    w: usize,
+    pix: &[u32],
+    cx: f64,
+    cy: f64,
+    tol: f64,
+) -> Option<(f64, Paint)> {
+    if !cx.is_finite() || !cy.is_finite() {
+        return None;
+    }
+    let r: Vec<f64> = pix
+        .iter()
+        .map(|&i| {
+            let (x, y) = pos(w, i);
+            ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()
+        })
+        .collect();
+    let (r0, r1, mut stops, err) = stops_along(f, pix, &r, tol);
+    if r1 <= 0.0 {
+        return None;
+    }
+    // Stops were placed on [r0, r1]; remap offsets to [0, r1] from the centre.
+    for s in &mut stops {
+        s.offset = ((r0 + s.offset as f64 * (r1 - r0)) / r1) as f32;
+    }
+    if r0 > 0.0
+        && let Some(first) = stops.first().copied()
+    {
+        stops.insert(
+            0,
+            Stop {
+                offset: 0.0,
+                color: first.color,
+            },
+        );
+    }
+    Some((
+        err,
+        Paint::Radial {
+            c: Point::new(cx, cy),
+            r: r1,
+            stops,
+        },
+    ))
+}
+
 fn fit_paint(f: &[Feat], w: usize, pix: &[u32], m: &Mom, scale: f64, tol: f64) -> Paint {
-    let pos = |i: u32| ((i as usize % w) as f64 + 0.5, (i as usize / w) as f64 + 0.5);
     // Flat colour.
     let (flat_err, beta1) = m.fit(1);
     let mean = [beta1[0][0] as f32, beta1[1][0] as f32, beta1[2][0] as f32];
@@ -452,58 +790,16 @@ fn fit_paint(f: &[Feat], w: usize, pix: &[u32], m: &Mom, scale: f64, tol: f64) -
         syy += b[2] * b[2];
     }
     let ang = 0.5 * (2.0 * sxy).atan2(sxx - syy);
-    let (dx, dy) = (ang.cos(), ang.sin());
-    let t: Vec<f64> = pix
-        .iter()
-        .map(|&i| {
-            let (x, y) = pos(i);
-            x * dx + y * dy
-        })
-        .collect();
-    let (t0, t1, lstops, lerr) = stops_along(f, pix, &t, tol);
-    let linear = Paint::Linear {
-        p0: Point::new(dx * t0, dy * t0),
-        p1: Point::new(dx * t1, dy * t1),
-        stops: lstops,
-    };
+    let mut best = linear_paint(f, w, pix, ang.cos(), ang.sin(), tol);
     // Radial: centre of the isotropic quadric fitted on lightness.
     let (_, b4) = m.fit(4);
     let l = &b4[0];
-    let mut best = (lerr, linear);
     if l[3].abs() > 1e-9 {
         let (cx, cy) = (-l[1] / (2.0 * l[3]) / scale, -l[2] / (2.0 * l[3]) / scale);
-        let r: Vec<f64> = pix
-            .iter()
-            .map(|&i| {
-                let (x, y) = pos(i);
-                ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()
-            })
-            .collect();
-        let (r0, r1, mut rstops, rerr) = stops_along(f, pix, &r, tol);
-        if rerr < best.0 * 0.9 && r1 > 0.0 && cx.is_finite() && cy.is_finite() {
-            // Stops were placed on [r0, r1]; remap offsets to [0, r1] from the centre.
-            for s in &mut rstops {
-                s.offset = ((r0 + s.offset as f64 * (r1 - r0)) / r1) as f32;
-            }
-            if r0 > 0.0
-                && let Some(first) = rstops.first().copied()
-            {
-                rstops.insert(
-                    0,
-                    Stop {
-                        offset: 0.0,
-                        color: first.color,
-                    },
-                );
-            }
-            best = (
-                rerr,
-                Paint::Radial {
-                    c: Point::new(cx, cy),
-                    r: r1,
-                    stops: rstops,
-                },
-            );
+        if let Some(r) = radial_paint(f, w, pix, cx, cy, tol)
+            && r.0 < best.0 * 0.9
+        {
+            best = r;
         }
     }
     // A ramp must clearly beat the flat colour: compression noise alone gives a tiny gain.
@@ -567,6 +863,60 @@ mod tests {
         assert_eq!(m.nreg, 1);
         assert!(
             matches!(m.paint[0], Some(Paint::Linear { .. })),
+            "{:?}",
+            m.paint[0]
+        );
+    }
+
+    #[test]
+    fn radial_with_a_slope_break_is_one_gradient() {
+        // Three stops (slope break at 0.6): the quadric merge alone cuts it in two rings.
+        let (w, h) = (160usize, 160usize);
+        let f: Vec<Feat> = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32 - 70.0, (i / w) as f32 - 75.0);
+                let t = ((x * x + y * y).sqrt() / 110.0).min(1.0);
+                let c = if t < 0.6 {
+                    lerp3([254.0, 229.0, 211.0], [232.0, 115.0, 86.0], t / 0.6)
+                } else {
+                    lerp3([232.0, 115.0, 86.0], [89.0, 24.0, 152.0], (t - 0.6) / 0.4)
+                };
+                let l = srgb8(c);
+                [l[0], l[1], l[2], 1.0]
+            })
+            .collect();
+        let p = purity(&f, w, h);
+        let pal = estimate(
+            &f,
+            &p.pure,
+            &PaletteOpts {
+                min_sep: 0.085,
+                min_support: 20.0,
+                max_colors: 256,
+            },
+        );
+        let seg = segment(
+            &f,
+            w,
+            h,
+            &pal,
+            &SegOpts {
+                lambda: 1.0,
+                tau: p.tau,
+                min_area: 20,
+            },
+        );
+        let m = merge(
+            &f,
+            &seg,
+            &GradOpts {
+                soft: 3.0,
+                tol: 2.5,
+            },
+        );
+        assert_eq!(m.nreg, 1, "{:?}", m.paint);
+        assert!(
+            matches!(m.paint[0], Some(Paint::Radial { .. })),
             "{:?}",
             m.paint[0]
         );
