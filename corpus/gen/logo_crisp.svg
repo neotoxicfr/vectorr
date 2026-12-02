@@ -1,0 +1,9 @@
+<svg shape-rendering="crispEdges" xmlns="http://www.w3.org/2000/svg" width="500" height="400" viewBox="0 0 500 400">
+<rect width="500" height="400" fill="#fbfaf5"/>
+<circle cx="150" cy="160" r="95" fill="#d92c3a"/>
+<rect x="210" y="90" width="230" height="150" rx="28" fill="#1f4fa8"/>
+<polygon points="300,190 318,243 374,243 329,276 346,330 300,297 254,330 271,276 226,243 282,243" fill="#151515"/>
+<polygon points="60,360 140,250 220,360" fill="#2e9b57"/>
+<ellipse cx="400" cy="330" rx="70" ry="40" fill="#f2b705" transform="rotate(-20 400 330)"/>
+</svg>
+

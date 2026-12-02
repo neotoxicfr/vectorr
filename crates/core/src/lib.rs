@@ -1,0 +1,33 @@
+//! Vectorr engine: bitmap in, vector art out. No user-interface code lives here.
+
+pub mod color;
+pub mod decode;
+pub mod doc;
+pub mod export;
+pub mod fit;
+pub mod metrics;
+pub mod palette;
+pub mod pipeline;
+pub mod raster;
+pub mod render;
+pub mod segment;
+pub mod topo;
+
+pub use decode::decode;
+pub use doc::{Paint, Shape, Stats, Stop, Stroke, VectorDoc};
+pub use metrics::{Fidelity, fidelity};
+pub use pipeline::{Background, Colors, Control, Mode, Refine, Session, Settings, Stacking, Stage};
+pub use raster::Raster;
+
+/// Everything that can go wrong in the engine.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("cannot read image: {0}")]
+    Decode(String),
+    #[error("unsupported: {0}")]
+    Unsupported(String),
+    #[error("export failed: {0}")]
+    Export(String),
+    #[error("cancelled")]
+    Cancelled,
+}

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a6fa5"/><stop offset="0.7" stop-color="#f6bd60"/><stop offset="1" stop-color="#f28482"/></linearGradient>
+<filter id="b"><feGaussianBlur stdDeviation="6"/></filter><filter id="s"><feGaussianBlur stdDeviation="1.5"/></filter>
+</defs>
+<rect width="480" height="360" fill="url(#sky)"/>
+<circle cx="340" cy="230" r="60" fill="#fff3b0" filter="url(#b)"/>
+<path d="M0 260 Q 120 200 240 250 T 480 240 V360 H0 Z" fill="#2d3a3a" filter="url(#s)"/>
+<path d="M0 300 Q 160 260 300 310 T 480 300 V360 H0 Z" fill="#1b2626"/>
+<ellipse cx="120" cy="120" rx="80" ry="30" fill="#ffffff" fill-opacity="0.6" filter="url(#b)"/>
+</svg>

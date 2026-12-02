@@ -1,0 +1,12 @@
+/target/
+/.tmp/
+node_modules/
+dist/
+/app/src-tauri/gen/
+*.log
+.DS_Store
+
+# Working notes, never tracked
+CLAUDE.md
+/docs/plans/
+.env

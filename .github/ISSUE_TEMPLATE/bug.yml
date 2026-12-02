@@ -1,0 +1,23 @@
+name: Bug report
+description: Something does not work or the result looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what you got. Attach the input image if you can.
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings
+      description: Mode, detail, colours and any option you changed.
+  - type: input
+    id: version
+    attributes:
+      label: Version and system
+      placeholder: "v0.1.0, Windows 11"
+    validations:
+      required: true

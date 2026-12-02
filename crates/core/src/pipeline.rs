@@ -1,0 +1,419 @@
+//! User settings and the vectorisation pipeline, with per-stage caching so that moving a
+//! slider only recomputes the stages it affects.
+
+use crate::doc::{Paint, Shape, VectorDoc};
+use crate::fit::{FitOpts, fit_all, loop_path};
+use crate::palette::{Feat, PaletteOpts, Purity, estimate, purity};
+use crate::raster::Raster;
+use crate::segment::{Seg, SegOpts, segment};
+use crate::topo::{OUT, Topo, build};
+use crate::{Error, color};
+use kurbo::{Affine, BezPath, PathSeg};
+use rayon::prelude::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Auto,
+    Illustration,
+    Photo,
+    PixelArt,
+    LineArt,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Colors {
+    Auto,
+    Max(u16),
+    Fixed(Vec<[u8; 3]>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refine {
+    Off,
+    Fast,
+    Best,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Background {
+    Keep,
+    Remove,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stacking {
+    /// Shapes drawn largest first, without holes where a later shape covers them (no seams).
+    Stacked,
+    /// Exact abutting pieces with holes.
+    Cutouts,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub mode: Mode,
+    /// 0 = simplest, 1 = most detailed.
+    pub detail: f32,
+    pub colors: Colors,
+    /// 0 = tight to the pixels, 1 = smoothest.
+    pub smoothness: f32,
+    /// 0 = rounded, 1 = many sharp corners.
+    pub corners: f32,
+    pub gradients: bool,
+    pub refine: Refine,
+    pub background: Background,
+    pub stacking: Stacking,
+    /// Work on a copy no larger than this (preview); the result keeps source coordinates.
+    pub max_side: Option<u32>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Auto,
+            detail: 0.5,
+            colors: Colors::Auto,
+            smoothness: 0.5,
+            corners: 0.5,
+            gradients: true,
+            refine: Refine::Fast,
+            background: Background::Keep,
+            stacking: Stacking::Stacked,
+            max_side: None,
+        }
+    }
+}
+
+/// Pipeline stages reported to the progress callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Prepare,
+    Palette,
+    Segment,
+    Trace,
+    Fit,
+    Done,
+}
+
+/// Cancellation flag and progress callback.
+pub struct Control {
+    pub cancel: Arc<AtomicBool>,
+    pub progress: Box<dyn Fn(Stage) + Send + Sync>,
+}
+
+impl Default for Control {
+    fn default() -> Self {
+        Self {
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: Box::new(|_| {}),
+        }
+    }
+}
+
+impl Control {
+    fn step(&self, s: Stage) -> Result<(), Error> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        (self.progress)(s);
+        Ok(())
+    }
+}
+
+#[inline]
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t.clamp(0.0, 1.0)
+}
+
+/// Geometric interpolation (for scale-like parameters).
+#[inline]
+fn logl(a: f64, b: f64, t: f32) -> f64 {
+    a * (b / a).powf(t.clamp(0.0, 1.0) as f64)
+}
+
+struct Prepared {
+    max_side: Option<u32>,
+    src: Raster,
+    feat: Vec<Feat>,
+    purity: Purity,
+}
+
+struct Segmented {
+    key: (u32, Colors),
+    pal: Vec<Feat>,
+    seg: Seg,
+    topo: Topo,
+}
+
+struct Fitted {
+    key: (u32, u32),
+    curves: Vec<Vec<PathSeg>>,
+}
+
+/// One image being vectorised, with cached intermediate results.
+pub struct Session {
+    original: Raster,
+    prepared: Option<Prepared>,
+    segmented: Option<Segmented>,
+    fitted: Option<Fitted>,
+}
+
+fn features(r: &Raster) -> Vec<Feat> {
+    r.oklab()
+        .par_iter()
+        .map(|p| [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]])
+        .collect()
+}
+
+/// Palette feature to 8-bit sRGB + alpha.
+pub fn feat_to_rgba(f: &Feat) -> [u8; 4] {
+    if f[3] < 1e-4 {
+        return [0, 0, 0, 0];
+    }
+    let lab = [f[0] / f[3], f[1] / f[3], f[2] / f[3]];
+    let c = color::oklab_to_srgb8(lab);
+    [c[0], c[1], c[2], (f[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8]
+}
+
+impl Session {
+    pub fn new(src: Raster) -> Self {
+        Self {
+            original: src,
+            prepared: None,
+            segmented: None,
+            fitted: None,
+        }
+    }
+
+    pub fn source(&self) -> &Raster {
+        &self.original
+    }
+
+    pub fn run(&mut self, s: &Settings, c: &Control) -> Result<VectorDoc, Error> {
+        let t0 = Instant::now();
+        if self.original.is_empty() {
+            return Ok(VectorDoc {
+                w: self.original.w,
+                h: self.original.h,
+                ..Default::default()
+            });
+        }
+        c.step(Stage::Prepare)?;
+        if self
+            .prepared
+            .as_ref()
+            .is_none_or(|p| p.max_side != s.max_side)
+        {
+            let src = match s.max_side {
+                Some(m) => self.original.fit_within(m),
+                None => self.original.clone(),
+            };
+            let feat = features(&src);
+            let purity = purity(&feat, src.w as usize, src.h as usize);
+            self.prepared = Some(Prepared {
+                max_side: s.max_side,
+                src,
+                feat,
+                purity,
+            });
+            self.segmented = None;
+            self.fitted = None;
+        }
+        let p = self.prepared.as_ref().expect("prepared");
+        let (w, h) = (p.src.w as usize, p.src.h as usize);
+        let n = (w * h) as f64;
+
+        let seg_key = (s.detail.to_bits(), s.colors.clone());
+        if self.segmented.as_ref().is_none_or(|g| g.key != seg_key) {
+            c.step(Stage::Palette)?;
+            let d = s.detail;
+            let pal: Vec<Feat> = match &s.colors {
+                Colors::Fixed(list) if !list.is_empty() => list
+                    .iter()
+                    .map(|&rgb| {
+                        let l = color::srgb8_to_oklab(rgb);
+                        [l[0], l[1], l[2], 1.0]
+                    })
+                    .collect(),
+                other => {
+                    let max_colors = match other {
+                        Colors::Max(k) => (*k).max(1) as usize,
+                        _ => 256,
+                    };
+                    let o = PaletteOpts {
+                        min_sep: lerp(0.14, 0.03, d),
+                        min_support: (n * logl(1e-3, 5e-6, d)).max(4.0) as f32,
+                        max_colors,
+                    };
+                    estimate(&p.feat, &p.purity.pure, &o)
+                }
+            };
+            c.step(Stage::Segment)?;
+            let so = SegOpts {
+                lambda: lerp(3.0, 0.5, d),
+                tau: p.purity.tau,
+                min_area: (n * logl(3e-4, 1e-6, d))
+                    .max(lerp(4.0, 1.0, d) as f64)
+                    .round() as u32,
+            };
+            let seg = segment(&p.feat, w, h, &pal, &so);
+            c.step(Stage::Trace)?;
+            let (region, nreg) = (&seg.region, seg.regions.len());
+            let topo = build(region, nreg, w, h, &seg.diag);
+            self.segmented = Some(Segmented {
+                key: seg_key,
+                pal,
+                seg,
+                topo,
+            });
+            self.fitted = None;
+        }
+        let g = self.segmented.as_ref().expect("segmented");
+
+        let fit_key = (s.smoothness.to_bits(), s.corners.to_bits());
+        if self.fitted.as_ref().is_none_or(|f| f.key != fit_key) {
+            c.step(Stage::Fit)?;
+            let o = FitOpts {
+                tol: logl(0.2, 1.5, s.smoothness),
+                corner_angle: lerp(120.0, 35.0, s.corners).to_radians() as f64,
+                smooth: lerp(0.25, 2.5, s.smoothness) as f64,
+            };
+            let curves = fit_all(&g.topo, &g.seg, &o);
+            self.fitted = Some(Fitted {
+                key: fit_key,
+                curves,
+            });
+        }
+        let f = self.fitted.as_ref().expect("fitted");
+        c.step(Stage::Done)?;
+
+        let mut doc = assemble(g, &f.curves, s, (w, h), (self.original.w, self.original.h));
+        doc.stats.millis = t0.elapsed().as_millis() as u64;
+        Ok(doc)
+    }
+}
+
+/// Regions removed by the background option: those of the most common border colour that
+/// touch the border.
+fn background_regions(g: &Segmented, w: usize, h: usize) -> Vec<bool> {
+    let seg = &g.seg;
+    let mut count = vec![0usize; g.pal.len()];
+    let mut touches = vec![false; seg.regions.len()];
+    for x in 0..w {
+        for y in [0, h - 1] {
+            let i = y * w + x;
+            count[seg.label[i] as usize] += 1;
+            touches[seg.region[i] as usize] = true;
+        }
+    }
+    for y in 0..h {
+        for x in [0, w - 1] {
+            let i = y * w + x;
+            count[seg.label[i] as usize] += 1;
+            touches[seg.region[i] as usize] = true;
+        }
+    }
+    let bg = (0..count.len()).max_by_key(|&k| count[k]).unwrap_or(0) as u16;
+    seg.regions
+        .iter()
+        .zip(&touches)
+        .map(|(r, &t)| t && r.label == bg)
+        .collect()
+}
+
+fn assemble(
+    g: &Segmented,
+    curves: &[Vec<PathSeg>],
+    s: &Settings,
+    (w, h): (usize, usize),
+    (ow, oh): (u32, u32),
+) -> VectorDoc {
+    let seg = &g.seg;
+    let nreg = seg.regions.len();
+    let mut hidden: Vec<bool> = seg
+        .regions
+        .iter()
+        .map(|r| g.pal[r.label as usize][3] < 0.02)
+        .collect();
+    if s.background == Background::Remove {
+        for (hd, b) in hidden.iter_mut().zip(background_regions(g, w, h)) {
+            *hd |= b;
+        }
+    }
+    // Region adjacency, to know whether a hole contains something that is not drawn.
+    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); nreg];
+    for c in &g.topo.curves {
+        if c.left != OUT && c.right != OUT {
+            adj[c.left as usize].push(c.right);
+            adj[c.right as usize].push(c.left);
+        }
+    }
+    let hole_has_hidden = |r: usize, lp: &crate::topo::Loop| -> bool {
+        let mut stack: Vec<u32> = lp
+            .parts
+            .iter()
+            .map(|&(ci, _)| {
+                let c = &g.topo.curves[ci as usize];
+                if c.left == r as u32 { c.right } else { c.left }
+            })
+            .filter(|&x| x != OUT)
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(x) = stack.pop() {
+            if x == r as u32 || !seen.insert(x) {
+                continue;
+            }
+            if hidden[x as usize] {
+                return true;
+            }
+            stack.extend(adj[x as usize].iter().copied());
+        }
+        false
+    };
+
+    let scale = Affine::scale_non_uniform(ow as f64 / w as f64, oh as f64 / h as f64);
+    let mut items: Vec<(f64, Shape)> = (0..nreg)
+        .into_par_iter()
+        .filter(|&r| !hidden[r])
+        .filter_map(|r| {
+            let loops = &g.topo.regions[r].loops;
+            let outer = loops.first()?;
+            let mut path = BezPath::new();
+            loop_path(&mut path, &outer.parts, curves);
+            for lp in &loops[1..] {
+                if s.stacking == Stacking::Cutouts || hole_has_hidden(r, lp) {
+                    loop_path(&mut path, &lp.parts, curves);
+                }
+            }
+            path.apply_affine(scale);
+            let color = feat_to_rgba(&g.pal[seg.regions[r].label as usize]);
+            Some((
+                outer.area,
+                Shape {
+                    path,
+                    fill: Some(Paint::Solid(color)),
+                    stroke: None,
+                },
+            ))
+        })
+        .collect();
+    items.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut palette: Vec<[u8; 4]> = Vec::new();
+    for f in &g.pal {
+        let c = feat_to_rgba(f);
+        if c[3] > 0 && !palette.contains(&c) {
+            palette.push(c);
+        }
+    }
+    let mut doc = VectorDoc {
+        w: ow,
+        h: oh,
+        shapes: items.into_iter().map(|x| x.1).collect(),
+        palette,
+        ..Default::default()
+    };
+    doc.refresh_stats();
+    doc
+}
