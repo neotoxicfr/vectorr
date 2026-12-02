@@ -506,7 +506,12 @@ fn fit_paint(f: &[Feat], w: usize, pix: &[u32], m: &Mom, scale: f64, tol: f64) -
             );
         }
     }
-    if best.0 < flat_err { best.1 } else { solid }
+    // A ramp must clearly beat the flat colour: compression noise alone gives a tiny gain.
+    if best.0 < flat_err * 0.8 {
+        best.1
+    } else {
+        solid
+    }
 }
 
 #[cfg(test)]

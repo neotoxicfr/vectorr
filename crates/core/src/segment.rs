@@ -168,9 +168,17 @@ fn smooth(
                 .filter(|&i| ((i % w) + (i / w)) % 2 == parity)
                 .filter_map(|i| {
                     let (x, y) = (i % w, i / w);
+                    // Interior pixels (all 8 neighbours alike) cannot change: skip them early.
+                    let (x0, x1) = (x.saturating_sub(1), (x + 1).min(w - 1));
+                    let (y0, y1) = (y.saturating_sub(1), (y + 1).min(h - 1));
+                    let li = snapshot[i];
+                    if (y0..=y1)
+                        .all(|yy| snapshot[yy * w + x0..=yy * w + x1].iter().all(|&l| l == li))
+                    {
+                        return None;
+                    }
                     let mut nb = [(0usize, 0f32); 8];
                     let mut n = 0;
-                    let mut differs = false;
                     for (dx, dy, wt) in [
                         (-1i32, 0i32, 1.0f32),
                         (1, 0, 1.0),
@@ -189,10 +197,6 @@ fn smooth(
                         let c = (-fdist2(&f[i], &f[j]) / (2.0 * o.tau * o.tau)).exp();
                         nb[n] = (j, wt * (0.3 + 0.7 * c));
                         n += 1;
-                        differs |= snapshot[j] != snapshot[i];
-                    }
-                    if !differs {
-                        return None;
                     }
                     let cost = |l: u16| -> f32 {
                         let mut e = data(i, l, &snapshot, own, partner);
@@ -357,14 +361,19 @@ pub fn regions_of(label: &[u16], w: usize, h: usize, pal: &[Feat]) -> (Vec<u32>,
             }
         }
     }
-    let mut map: HashMap<u32, u32> = HashMap::new();
+    // Roots always have the smallest index of their set, so one forward pass numbers them.
     let mut region = vec![0u32; w * h];
-    for (i, r) in region.iter_mut().enumerate() {
-        let root = d.find(i as u32);
-        let n = map.len() as u32;
-        *r = *map.entry(root).or_insert(n);
+    let mut n = 0u32;
+    for i in 0..w * h {
+        let root = d.find(i as u32) as usize;
+        region[i] = if root == i {
+            n += 1;
+            n - 1
+        } else {
+            region[root]
+        };
     }
-    (region, map.len(), diag)
+    (region, n as usize, diag)
 }
 
 /// Merges small regions into their most similar neighbour (relabelling their pixels).

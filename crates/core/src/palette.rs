@@ -234,13 +234,14 @@ fn split(bins: &[Bin], idx: &[usize]) -> Option<(Vec<usize>, Vec<usize>)> {
     Some((a, b))
 }
 
-/// Distance from `p` to the segment `[a, b]` in feature space.
+/// Distance from `p` to the segment `[a, b]` extended by 30 % at each end, in feature space.
+/// The extension catches overshoots (JPEG ringing: a dark seam darker than the dark side).
 fn seg_dist(p: &Feat, a: &Feat, b: &Feat) -> f32 {
     let ab: Feat = std::array::from_fn(|k| b[k] - a[k]);
     let ap: Feat = std::array::from_fn(|k| p[k] - a[k]);
     let l2: f32 = ab.iter().map(|v| v * v).sum();
     let t = if l2 > 0.0 {
-        (ab.iter().zip(&ap).map(|(x, y)| x * y).sum::<f32>() / l2).clamp(0.0, 1.0)
+        (ab.iter().zip(&ap).map(|(x, y)| x * y).sum::<f32>() / l2).clamp(-0.3, 1.3)
     } else {
         0.0
     };
@@ -450,6 +451,35 @@ mod tests {
             let (_, d) = nearest(&c, &t);
             assert!(d.sqrt() < 0.01, "colour {col:?} missing");
         }
+    }
+
+    /// JPEG ringing: a seam darker than the dark side must not become a palette colour.
+    #[test]
+    fn overshoot_seam_is_dropped() {
+        let (w, h) = (60, 40);
+        let (light, dark) = (feat([253, 250, 245]), feat([21, 21, 21]));
+        let mut f = Vec::new();
+        for _y in 0..h {
+            for x in 0..w {
+                f.push(match x {
+                    0..30 => light,
+                    30 => [0.6, 0.0, 0.0, 1.0],
+                    31 => [0.0, 0.0, 0.0, 1.0],
+                    _ => dark,
+                });
+            }
+        }
+        let p = purity(&f, w, h);
+        let c = estimate(
+            &f,
+            &p.pure,
+            &PaletteOpts {
+                min_sep: 0.04,
+                min_support: 8.0,
+                max_colors: 64,
+            },
+        );
+        assert_eq!(c.len(), 2, "{c:?}");
     }
 
     #[test]
