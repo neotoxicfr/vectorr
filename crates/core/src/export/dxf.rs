@@ -1,6 +1,7 @@
 //! DXF R12 (ASCII): one layer per colour, closed polylines or plain LINE entities.
 
 use super::{MM_PER_PX, Poly, flatten, fnum, shape_color};
+use crate::doc::Prim;
 use std::fmt::Write;
 
 /// AutoCAD Colour Index palette (index 1..=255).
@@ -72,7 +73,7 @@ pub fn write(doc: &crate::VectorDoc, scale: f64, lines: bool) -> Vec<u8> {
 
     // Layers in order of first use.
     let mut layers: Vec<[u8; 3]> = Vec::new();
-    let mut items: Vec<(usize, Vec<Poly>)> = Vec::new();
+    let mut items: Vec<(usize, Vec<Poly>, Option<Prim>)> = Vec::new();
     for sh in &doc.shapes {
         let Some(c) = shape_color(sh) else { continue };
         let key = [c[0], c[1], c[2]];
@@ -80,7 +81,7 @@ pub fn write(doc: &crate::VectorDoc, scale: f64, lines: bool) -> Vec<u8> {
             layers.push(key);
             layers.len() - 1
         });
-        items.push((li, flatten(&sh.path, tol)));
+        items.push((li, flatten(&sh.path, tol), sh.prim));
     }
     let name = |c: [u8; 3]| format!("C_{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
     let true_color = |c: [u8; 3]| ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32;
@@ -110,9 +111,22 @@ pub fn write(doc: &crate::VectorDoc, scale: f64, lines: bool) -> Vec<u8> {
     tag(&mut s, 0, "ENDSEC");
     tag(&mut s, 0, "SECTION");
     tag(&mut s, 2, "ENTITIES");
-    for (li, polys) in &items {
+    for (li, polys, prim) in &items {
         let c = layers[*li];
         let (layer, aci, tc) = (name(c), nearest_aci(&pal, c), true_color(c));
+        // R12 has CIRCLE (not ELLIPSE); the lines-only variant stays made of LINEs.
+        if !lines && let Some(Prim::Circle { c, r }) = prim {
+            let (x, y) = pt(*c);
+            tag(&mut s, 0, "CIRCLE");
+            tag(&mut s, 8, &layer);
+            tag(&mut s, 62, aci);
+            tag(&mut s, 420, tc);
+            tag(&mut s, 10, x);
+            tag(&mut s, 20, y);
+            tag(&mut s, 30, 0);
+            tag(&mut s, 40, fnum(r * k, 4));
+            continue;
+        }
         for poly in polys {
             if lines {
                 let n = poly.pts.len();

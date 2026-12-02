@@ -124,6 +124,7 @@ mod tests {
                 path: Rect::new(2.0, 2.0, 6.0, 6.0).to_path(0.1),
                 fill: Some(Paint::Solid([10, 200, 30, 255])),
                 stroke: None,
+                prim: None,
             }],
             ..Default::default()
         };

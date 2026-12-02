@@ -1024,6 +1024,7 @@ fn stroke(c: &Chain, ink: &Ink, o: &Opts) -> Option<Shape> {
         path,
         fill: None,
         stroke: st,
+        prim: None,
     })
 }
 
@@ -1039,6 +1040,7 @@ fn dot(p: Point, width: f64, color: [f32; 3]) -> Shape {
             width: width as f32,
             color: to_srgb8(color),
         }),
+        prim: None,
     }
 }
 
@@ -1080,6 +1082,7 @@ pub fn vectorize(src: &Raster, s: &Settings) -> Result<VectorDoc, Error> {
                     path: Rect::new(0.0, 0.0, src.w as f64, src.h as f64).to_path(0.1),
                     fill: Some(Paint::Solid(bg)),
                     stroke: None,
+                    prim: None,
                 });
             }
         }

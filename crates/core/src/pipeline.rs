@@ -9,7 +9,7 @@ use crate::raster::Raster;
 use crate::segment::{Seg, SegOpts, segment};
 use crate::topo::{OUT, Topo, build};
 use crate::{Error, color};
-use kurbo::{Affine, BezPath, PathSeg};
+use kurbo::{Affine, BezPath};
 use rayon::prelude::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -154,7 +154,7 @@ struct Segmented {
 
 struct Fitted {
     key: (u32, u32),
-    curves: Vec<Vec<PathSeg>>,
+    curves: crate::fit::Fitted,
 }
 
 /// One image being vectorised, with cached intermediate results.
@@ -380,7 +380,7 @@ fn background_regions(g: &Segmented, w: usize, h: usize) -> Vec<bool> {
 
 fn assemble(
     g: &Segmented,
-    curves: &[Vec<PathSeg>],
+    curves: &crate::fit::Fitted,
     s: &Settings,
     (w, h): (usize, usize),
     (ow, oh): (u32, u32),
@@ -435,13 +435,21 @@ fn assemble(
             let loops = &g.topo.regions[r].loops;
             let outer = loops.first()?;
             let mut path = BezPath::new();
-            loop_path(&mut path, &outer.parts, curves);
+            loop_path(&mut path, &outer.parts, &curves.segs);
+            let mut holes = 0;
             for lp in &loops[1..] {
                 if s.stacking == Stacking::Cutouts || hole_has_hidden(r, lp) {
-                    loop_path(&mut path, &lp.parts, curves);
+                    loop_path(&mut path, &lp.parts, &curves.segs);
+                    holes += 1;
                 }
             }
             path.apply_affine(scale);
+            // A single closed curve with no hole drawn is exactly its primitive.
+            let prim = match (outer.parts.as_slice(), holes) {
+                ([(ci, _)], 0) => curves.prims[*ci as usize]
+                    .and_then(|p| p.scaled(scale.as_coeffs()[0], scale.as_coeffs()[3])),
+                _ => None,
+            };
             let fill = match &g.paint[r] {
                 Some(p) => scale_paint(p, scale),
                 None => Paint::Solid(feat_to_rgba(&g.pal[g.reg_label[r] as usize])),
@@ -452,6 +460,7 @@ fn assemble(
                     path,
                     fill: Some(fill),
                     stroke: None,
+                    prim,
                 },
             ))
         })

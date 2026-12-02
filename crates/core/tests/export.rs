@@ -1,7 +1,7 @@
 use kurbo::{BezPath, Circle, Rect, Shape as _};
 use std::io::Cursor;
 use vectorr_core::{
-    ExportOptions, Format, Paint, Shape, Stop, Stroke, VectorDoc, export, export_split,
+    ExportOptions, Format, Paint, Prim, Shape, Stop, Stroke, VectorDoc, export, export_split,
 };
 
 fn doc() -> VectorDoc {
@@ -23,11 +23,13 @@ fn doc() -> VectorDoc {
                 path: rect,
                 fill: Some(Paint::Solid([200, 30, 30, 255])),
                 stroke: None,
+                prim: None,
             },
             Shape {
                 path: ring,
                 fill: Some(Paint::Solid([30, 90, 200, 128])),
                 stroke: None,
+                prim: None,
             },
             Shape {
                 path: grad,
@@ -50,6 +52,7 @@ fn doc() -> VectorDoc {
                     ],
                 }),
                 stroke: None,
+                prim: None,
             },
             Shape {
                 path: open,
@@ -58,6 +61,7 @@ fn doc() -> VectorDoc {
                     width: 3.0,
                     color: [10, 10, 10, 255],
                 }),
+                prim: None,
             },
         ],
         palette: vec![[200, 30, 30, 255]],
@@ -253,6 +257,58 @@ fn split_gives_one_file_per_colour() {
 fn bad_scale_is_an_error() {
     assert!(export(&doc(), Format::Pdf, &opts(0.0)).is_err());
     assert!(export(&doc(), Format::Png, &opts(f64::NAN)).is_err());
+}
+
+/// Shapes that are exactly a circle or an ellipse are written natively where the format can.
+#[test]
+fn primitives_are_written_natively() {
+    let circle = |c: (f64, f64), r: f64| Shape {
+        path: Circle::new(c, r).to_path(0.01),
+        fill: Some(Paint::Solid([200, 30, 30, 255])),
+        stroke: None,
+        prim: Some(Prim::Circle { c: c.into(), r }),
+    };
+    let ellipse = Shape {
+        path: kurbo::Ellipse::new((150.0, 50.0), (40.0, 20.0), 0.5).to_path(0.01),
+        fill: Some(Paint::Solid([30, 30, 200, 255])),
+        stroke: None,
+        prim: Some(Prim::Ellipse {
+            c: (150.0, 50.0).into(),
+            rx: 40.0,
+            ry: 20.0,
+            rot: 0.5,
+        }),
+    };
+    let d = VectorDoc {
+        w: 200,
+        h: 100,
+        shapes: vec![circle((50.0, 50.0), 25.0), ellipse],
+        palette: vec![[200, 30, 30, 255], [30, 30, 200, 255]],
+        ..Default::default()
+    };
+    let svg = String::from_utf8(export(&d, Format::Svg, &opts(1.0)).unwrap()).unwrap();
+    assert!(
+        svg.contains(r##"<circle fill="#c81e1e" cx="50" cy="50" r="25"/>"##),
+        "{svg}"
+    );
+    assert!(
+        svg.contains(r#"rx="40" ry="20" transform="rotate(28.648 150 50)""#),
+        "{svg}"
+    );
+    let dxf = String::from_utf8(export(&d, Format::Dxf, &opts(1.0)).unwrap()).unwrap();
+    assert_eq!(dxf.matches("\nCIRCLE\n").count(), 1);
+    let lines = String::from_utf8(export(&d, Format::DxfLines, &opts(1.0)).unwrap()).unwrap();
+    assert!(!lines.contains("CIRCLE"));
+    let g = String::from_utf8(export(&d, Format::Gcode, &opts(1.0)).unwrap()).unwrap();
+    let arc: Vec<&str> = g.lines().filter(|l| l.starts_with("G2 ")).collect();
+    assert_eq!(arc.len(), 1, "{g}");
+    // Starts at the rightmost point (75, 50) px, centre 25 px to the left: I = -25 px in mm.
+    let i_mm = -25.0 * 0.264_583_3;
+    assert!(
+        arc[0].contains(&format!("I{}", (i_mm * 1e4f64).round() / 1e4)),
+        "{}",
+        arc[0]
+    );
 }
 
 #[test]

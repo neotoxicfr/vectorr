@@ -44,12 +44,51 @@ pub struct Stroke {
     pub color: [u8; 4],
 }
 
+/// A simple figure a shape exactly is, so writers can emit it natively (`<circle>`, DXF
+/// `CIRCLE`, G-code `G2`). Angles in radians, clockwise on screen (y down).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Prim {
+    Circle {
+        c: Point,
+        r: f64,
+    },
+    Ellipse {
+        c: Point,
+        rx: f64,
+        ry: f64,
+        rot: f64,
+    },
+}
+
+impl Prim {
+    /// Scales by `(sx, sy)` about the origin; `None` when the scale is not uniform enough
+    /// for the figure to stay of the same kind.
+    pub fn scaled(self, sx: f64, sy: f64) -> Option<Prim> {
+        if (sx - sy).abs() > 1e-3 * sx.abs().max(sy.abs()) {
+            return None;
+        }
+        let k = 0.5 * (sx + sy);
+        let p = |c: Point| Point::new(c.x * sx, c.y * sy);
+        Some(match self {
+            Prim::Circle { c, r } => Prim::Circle { c: p(c), r: r * k },
+            Prim::Ellipse { c, rx, ry, rot } => Prim::Ellipse {
+                c: p(c),
+                rx: rx * k,
+                ry: ry * k,
+                rot,
+            },
+        })
+    }
+}
+
 /// One shape. Paths are closed for fills (non-zero winding); open for centre-line strokes.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shape {
     pub path: BezPath,
     pub fill: Option<Paint>,
     pub stroke: Option<Stroke>,
+    /// Set when the path is exactly this figure (the path stays the reference geometry).
+    pub prim: Option<Prim>,
 }
 
 impl Shape {
@@ -180,6 +219,7 @@ mod tests {
             path: Rect::new(x0, y0, x1, y1).to_path(0.1),
             fill: Some(Paint::Solid(c)),
             stroke: None,
+            prim: None,
         }
     }
 

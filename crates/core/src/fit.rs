@@ -9,10 +9,11 @@
 //! 4. a C¹ Catmull–Rom spline through the samples, fitted by kurbo's optimal curve fitting
 //!    (minimum number of cubics within the tolerance); nearly straight cubics become lines.
 
+use crate::doc::Prim;
 use crate::segment::{NO_PARTNER, Seg};
 use crate::topo::{Curve, OUT, Topo};
 use kurbo::simplify::SimplifyBezPath;
-use kurbo::{BezPath, Line, ParamCurve, PathSeg, Point, Vec2};
+use kurbo::{BezPath, Line, ParamCurve, PathSeg, Point, Shape as _, Vec2};
 use rayon::prelude::*;
 
 #[derive(Clone, Debug)]
@@ -239,6 +240,206 @@ fn snap_line(seg: PathSeg, tol: f64) -> PathSeg {
     seg
 }
 
+/// Solves a 3×3 linear system by Cramer's rule.
+fn solve3(m: [[f64; 3]; 3], v: [f64; 3]) -> Option<[f64; 3]> {
+    let det = |a: [[f64; 3]; 3]| {
+        a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+            - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+            + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+    };
+    let d = det(m);
+    if d.abs() < 1e-12 {
+        return None;
+    }
+    Some(std::array::from_fn(|k| {
+        let mut a = m;
+        for r in 0..3 {
+            a[r][k] = v[r];
+        }
+        det(a) / d
+    }))
+}
+
+/// Circle through points: Kåsa algebraic fit, refined by Gauss–Newton on the geometric
+/// distance (the algebraic fit alone is biased on short arcs).
+pub(crate) fn fit_circle(p: &[Point]) -> Option<(Point, f64)> {
+    if p.len() < 3 {
+        return None;
+    }
+    let m = p.iter().fold(Vec2::ZERO, |s, q| s + q.to_vec2()) / p.len() as f64;
+    let (mut a, mut b) = ([[0.0; 3]; 3], [0.0; 3]);
+    for q in p {
+        let (x, y) = (q.x - m.x, q.y - m.y);
+        let row = [x, y, 1.0];
+        let z = -(x * x + y * y);
+        for i in 0..3 {
+            for j in 0..3 {
+                a[i][j] += row[i] * row[j];
+            }
+            b[i] += row[i] * z;
+        }
+    }
+    let [d, e, f] = solve3(a, b)?;
+    let (mut cx, mut cy) = (-d / 2.0, -e / 2.0);
+    let mut r = (cx * cx + cy * cy - f).max(0.0).sqrt();
+    for _ in 0..10 {
+        let (mut jtj, mut jtr) = ([[0.0; 3]; 3], [0.0; 3]);
+        for q in p {
+            let (dx, dy) = (q.x - m.x - cx, q.y - m.y - cy);
+            let di = dx.hypot(dy).max(1e-9);
+            let jac = [-dx / di, -dy / di, -1.0];
+            let res = di - r;
+            for i in 0..3 {
+                for j in 0..3 {
+                    jtj[i][j] += jac[i] * jac[j];
+                }
+                jtr[i] -= jac[i] * res;
+            }
+        }
+        let Some(step) = solve3(jtj, jtr) else { break };
+        cx += step[0];
+        cy += step[1];
+        r += step[2];
+        if step.iter().all(|s| s.abs() < 1e-7) {
+            break;
+        }
+    }
+    (r.is_finite() && r > 0.0).then(|| (Point::new(cx + m.x, cy + m.y), r))
+}
+
+/// Replaces an open corner-free run by a circular arc when the samples lie on one within
+/// `tol`. End points are kept exactly (they are shared with the neighbouring runs).
+fn arc_run(p: &[Point], tol: f64, out: &mut Vec<PathSeg>) -> bool {
+    let n = p.len();
+    if n < 6 {
+        return false;
+    }
+    let Some((c, r)) = fit_circle(p) else {
+        return false;
+    };
+    let (a, b) = (p[0], p[n - 1]);
+    let chord = a.distance(b);
+    if r > 20.0 * chord.max(1.0) || p.iter().any(|q| (q.distance(c) - r).abs() > tol * 0.5) {
+        return false;
+    }
+    // Angular progress must be monotonic and cover a real arc.
+    let mut sweep = 0.0;
+    let mut sign = 0.0;
+    for w in p.windows(2) {
+        let (u, v) = (w[0] - c, w[1] - c);
+        let da = u.cross(v).atan2(u.dot(v));
+        if da.abs() < 1e-9 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = da.signum();
+        } else if da.signum() != sign && da.abs() > 0.05 {
+            return false;
+        }
+        sweep += da;
+    }
+    if !(0.35..6.0).contains(&sweep.abs()) {
+        return false;
+    }
+    let ra = r.max(chord * 0.5 + 1e-9);
+    let arc = kurbo::SvgArc {
+        from: a,
+        to: b,
+        radii: Vec2::new(ra, ra),
+        x_rotation: 0.0,
+        large_arc: sweep.abs() > std::f64::consts::PI,
+        sweep: sweep > 0.0,
+    };
+    let Some(arc) = kurbo::Arc::from_svg_arc(&arc) else {
+        return false;
+    };
+    // Forcing the exact end points moves the centre: the final arc must still fit.
+    if p.iter()
+        .any(|q| (q.distance(arc.center) - ra).abs() > tol * 0.25)
+    {
+        return false;
+    }
+    let mut cur = a;
+    arc.to_cubic_beziers(tol * 0.25, |p1, p2, p3| {
+        out.push(PathSeg::Cubic(kurbo::CubicBez::new(cur, p1, p2, p3)));
+        cur = p3;
+    });
+    if let Some(PathSeg::Cubic(last)) = out.last_mut() {
+        last.p3 = b;
+    }
+    true
+}
+
+/// Ellipse with the same area moments as the polygon `p`, kept if every sample lies within
+/// `tol` of it; nearly round ones become circles.
+fn closed_prim(p: &[Point], tol: f64) -> Option<Prim> {
+    let n = p.len();
+    if n < 8 {
+        return None;
+    }
+    // Green's theorem: area, centroid and second moments of the polygon.
+    let (mut a2, mut sx, mut sy, mut sxx, mut sxy, mut syy) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for i in 0..n {
+        let (q0, q1) = (p[i], p[(i + 1) % n]);
+        let cr = q0.x * q1.y - q1.x * q0.y;
+        a2 += cr;
+        sx += (q0.x + q1.x) * cr;
+        sy += (q0.y + q1.y) * cr;
+        sxx += (q0.x * q0.x + q0.x * q1.x + q1.x * q1.x) * cr;
+        syy += (q0.y * q0.y + q0.y * q1.y + q1.y * q1.y) * cr;
+        sxy += (q0.x * q1.y + 2.0 * q0.x * q0.y + 2.0 * q1.x * q1.y + q1.x * q0.y) * cr;
+    }
+    let area = a2 / 2.0;
+    if area.abs() < 4.0 {
+        return None;
+    }
+    let (cx, cy) = (sx / (6.0 * area), sy / (6.0 * area));
+    let cxx = sxx / (12.0 * area) - cx * cx;
+    let cyy = syy / (12.0 * area) - cy * cy;
+    let cxy = sxy / (24.0 * area) - cx * cy;
+    // Eigen-decomposition of the 2×2 covariance; a uniform ellipse has variance (axis/2)².
+    let tr = cxx + cyy;
+    let disc = ((cxx - cyy) * (cxx - cyy) / 4.0 + cxy * cxy).sqrt();
+    let (l1, l2) = (tr / 2.0 + disc, tr / 2.0 - disc);
+    if l2 <= 0.0 {
+        return None;
+    }
+    let (rx, ry) = (2.0 * l1.sqrt(), 2.0 * l2.sqrt());
+    let rot = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
+    let c = Point::new(cx, cy);
+    let (cs, sn) = (rot.cos(), rot.sin());
+    let off = |q: &Point| -> f64 {
+        let d = *q - c;
+        let (u, v) = (d.x * cs + d.y * sn, -d.x * sn + d.y * cs);
+        let k = ((u / rx).powi(2) + (v / ry).powi(2)).sqrt();
+        if k < 1e-9 {
+            return f64::MAX;
+        }
+        u.hypot(v) * (1.0 - 1.0 / k)
+    };
+    if rx - ry < tol {
+        let (c, r) = fit_circle(p)?;
+        return p
+            .iter()
+            .all(|q| (q.distance(c) - r).abs() <= tol * 0.5)
+            .then_some(Prim::Circle { c, r });
+    }
+    p.iter()
+        .all(|q| off(q).abs() <= tol * 0.5)
+        .then_some(Prim::Ellipse { c, rx, ry, rot })
+}
+
+/// Path segments of a primitive, starting and ending at its first point.
+fn prim_segs(pr: Prim, tol: f64) -> Vec<PathSeg> {
+    let path = match pr {
+        Prim::Circle { c, r } => kurbo::Circle::new(c, r).to_path(tol * 0.25),
+        Prim::Ellipse { c, rx, ry, rot } => {
+            kurbo::Ellipse::new(c, Vec2::new(rx, ry), rot).to_path(tol * 0.25)
+        }
+    };
+    path.segments().collect()
+}
+
 /// Fits one corner-free run of samples (end points kept exactly).
 fn fit_run(p: &[Point], tol: f64, out: &mut Vec<PathSeg>) {
     // Coincident samples give zero-length spline pieces, which the fitter cannot handle.
@@ -268,6 +469,9 @@ fn fit_run(p: &[Point], tol: f64, out: &mut Vec<PathSeg>) {
         out.push(PathSeg::Line(Line::new(a, b)));
         return;
     }
+    if a.distance(b) > 1e-6 && arc_run(p, tol, out) {
+        return;
+    }
     let get = |i: isize| -> Point {
         if i < 0 {
             p[0] + (p[0] - p[1])
@@ -292,56 +496,56 @@ fn fit_run(p: &[Point], tol: f64, out: &mut Vec<PathSeg>) {
     }
 }
 
-/// Fits every curve of the topology; result `[i]` goes from the first to the last lattice
-/// vertex of curve `i` (closed curves end where they start).
-pub fn fit_all(topo: &Topo, seg: &Seg, o: &FitOpts) -> Vec<Vec<PathSeg>> {
-    topo.curves
-        .par_iter()
-        .map(|c| {
-            let (mut pts, corner, aa) = samples(c, seg, o);
-            let iters = ((if aa { 1.0 } else { 4.0 }) * o.smooth).round() as usize;
-            let border = c.left == OUT || c.right == OUT;
-            let mut out = Vec::new();
-            let m = pts.len();
-            let mut idx: Vec<usize> = (0..m).filter(|&i| corner[i]).collect();
-            if c.closed {
-                if idx.is_empty() {
-                    // No corner: start anywhere, close on the first sample.
-                    pts.push(pts[0]);
-                    if !border {
-                        let last = pts.len() - 1;
-                        taubin(&mut pts[..=last], iters);
-                    }
-                    fit_run(&pts, o.tol, &mut out);
-                    return out;
+/// Fitted curves: `segs[i]` goes from the first to the last lattice vertex of curve `i`
+/// (closed curves end where they start); `prims[i]` is set when closed curve `i` is a
+/// circle or an ellipse.
+pub struct Fitted {
+    pub segs: Vec<Vec<PathSeg>>,
+    pub prims: Vec<Option<Prim>>,
+}
+
+/// Fits every curve of the topology.
+pub fn fit_all(topo: &Topo, seg: &Seg, o: &FitOpts) -> Fitted {
+    let (segs, prims) = topo.curves.par_iter().map(|c| fit_curve(c, seg, o)).unzip();
+    Fitted { segs, prims }
+}
+
+fn fit_curve(c: &Curve, seg: &Seg, o: &FitOpts) -> (Vec<PathSeg>, Option<Prim>) {
+    let (mut pts, corner, aa) = samples(c, seg, o);
+    let iters = ((if aa { 1.0 } else { 4.0 }) * o.smooth).round() as usize;
+    let border = c.left == OUT || c.right == OUT;
+    let mut out = Vec::new();
+    let m = pts.len();
+    let mut idx: Vec<usize> = (0..m).filter(|&i| corner[i]).collect();
+    if c.closed {
+        if idx.is_empty() {
+            // No corner: start anywhere, close on the first sample.
+            pts.push(pts[0]);
+            if !border {
+                let last = pts.len() - 1;
+                taubin(&mut pts[..=last], iters);
+                if let Some(pr) = closed_prim(&pts[..last], o.tol) {
+                    return (prim_segs(pr, o.tol), Some(pr));
                 }
-                // Rotate so the run starts and ends at the first corner.
-                pts.rotate_left(idx[0]);
-                pts.push(pts[0]);
-                let shift = idx[0];
-                idx = idx.iter().map(|&i| i - shift).collect();
-                idx.push(pts.len() - 1);
-                // A closed curve is a loop on its own, so its start point is free.
-                let mut segs = Vec::new();
-                for w in idx.windows(2) {
-                    let run = &mut pts[w[0]..=w[1]];
-                    if !border {
-                        taubin(run, iters);
-                    }
-                    fit_run(run, o.tol, &mut segs);
-                }
-                return segs;
             }
-            for w in idx.windows(2) {
-                let run = &mut pts[w[0]..=w[1]];
-                if !border {
-                    taubin(run, iters);
-                }
-                fit_run(run, o.tol, &mut out);
-            }
-            out
-        })
-        .collect()
+            fit_run(&pts, o.tol, &mut out);
+            return (out, None);
+        }
+        // Rotate so the run starts and ends at the first corner.
+        pts.rotate_left(idx[0]);
+        pts.push(pts[0]);
+        let shift = idx[0];
+        idx = idx.iter().map(|&i| i - shift).collect();
+        idx.push(pts.len() - 1);
+    }
+    for w in idx.windows(2) {
+        let run = &mut pts[w[0]..=w[1]];
+        if !border {
+            taubin(run, iters);
+        }
+        fit_run(run, o.tol, &mut out);
+    }
+    (out, None)
 }
 
 /// Evaluates the end point of a segment list (for checks).
@@ -384,5 +588,84 @@ pub fn loop_path(path: &mut BezPath, parts: &[(u32, bool)], fitted: &[Vec<PathSe
     }
     if started {
         path.close_path();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ring(c: Point, rx: f64, ry: f64, rot: f64, n: usize, noise: f64) -> Vec<Point> {
+        (0..n)
+            .map(|i| {
+                let t = i as f64 / n as f64 * std::f64::consts::TAU;
+                // Deterministic ±noise wobble, like aliased edge samples.
+                let e = noise * if i % 2 == 0 { 1.0 } else { -1.0 };
+                let (x, y) = ((rx + e) * t.cos(), (ry + e) * t.sin());
+                Point::new(
+                    c.x + x * rot.cos() - y * rot.sin(),
+                    c.y + x * rot.sin() + y * rot.cos(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn circle_and_ellipse_are_recognised() {
+        let c = Point::new(40.0, 30.0);
+        let p = ring(c, 20.0, 20.0, 0.0, 120, 0.05);
+        match closed_prim(&p, 0.5) {
+            Some(Prim::Circle { c: k, r }) => {
+                assert!(k.distance(c) < 0.05 && (r - 20.0).abs() < 0.05, "{k:?} {r}")
+            }
+            other => panic!("{other:?}"),
+        }
+        let p = ring(c, 30.0, 12.0, 0.4, 160, 0.05);
+        match closed_prim(&p, 0.5) {
+            Some(Prim::Ellipse { rx, ry, rot, .. }) => {
+                assert!(
+                    (rx - 30.0).abs() < 0.2 && (ry - 12.0).abs() < 0.2,
+                    "{rx} {ry}"
+                );
+                assert!((rot - 0.4).abs() < 0.01, "{rot}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // A rounded square is neither.
+        let sq: Vec<Point> = (0..80)
+            .map(|i| {
+                let t = i as f64 / 80.0 * std::f64::consts::TAU;
+                let (x, y) = (t.cos(), t.sin());
+                let k = (x.abs().powi(6) + y.abs().powi(6)).powf(1.0 / 6.0);
+                Point::new(20.0 * x / k, 20.0 * y / k)
+            })
+            .collect();
+        assert_eq!(closed_prim(&sq, 0.5), None);
+    }
+
+    #[test]
+    fn arc_keeps_end_points_and_radius() {
+        let c = Point::new(0.0, 0.0);
+        let p: Vec<Point> = (0..=30)
+            .map(|i| {
+                let t = i as f64 / 30.0 * 2.0;
+                Point::new(50.0 * t.cos(), 50.0 * t.sin())
+            })
+            .collect();
+        let mut out = Vec::new();
+        assert!(arc_run(&p, 0.5, &mut out));
+        assert_eq!(out.first().unwrap().start(), p[0]);
+        assert_eq!(out.last().unwrap().end(), p[30]);
+        for s in &out {
+            for k in 0..=10 {
+                let d = s.eval(k as f64 / 10.0).distance(c);
+                assert!((d - 50.0).abs() < 0.05, "{d}");
+            }
+        }
+        // A wavy run is not an arc.
+        let w: Vec<Point> = (0..30)
+            .map(|i| Point::new(i as f64, 3.0 * (i as f64 * 0.5).sin()))
+            .collect();
+        assert!(!arc_run(&w, 0.5, &mut Vec::new()));
     }
 }

@@ -1,6 +1,6 @@
 //! SVG writer: readable or compact (relative commands, minimal precision).
 
-use crate::doc::{Paint, VectorDoc};
+use crate::doc::{Paint, Prim, VectorDoc};
 use kurbo::PathEl;
 use std::fmt::Write;
 
@@ -206,11 +206,39 @@ fn write_with(doc: &VectorDoc, compact: bool, keyed: bool) -> String {
                 num(st.width as f64, prec)
             );
         }
-        let _ = write!(
-            s,
-            r#"<path {attrs} d="{}"/>{nl}"#,
-            path_data(&sh.path, prec)
-        );
+        match sh.prim {
+            Some(Prim::Circle { c, r }) => {
+                let _ = write!(
+                    s,
+                    r#"<circle {attrs} cx="{}" cy="{}" r="{}"/>{nl}"#,
+                    num(c.x, prec),
+                    num(c.y, prec),
+                    num(r, prec)
+                );
+            }
+            Some(Prim::Ellipse { c, rx, ry, rot }) => {
+                let (cx, cy) = (num(c.x, prec), num(c.y, prec));
+                let deg = rot.to_degrees();
+                let tf = if deg.abs() < 1e-3 {
+                    String::new()
+                } else {
+                    format!(r#" transform="rotate({} {cx} {cy})""#, num(deg, 3))
+                };
+                let _ = write!(
+                    s,
+                    r#"<ellipse {attrs} cx="{cx}" cy="{cy}" rx="{}" ry="{}"{tf}/>{nl}"#,
+                    num(rx, prec),
+                    num(ry, prec)
+                );
+            }
+            None => {
+                let _ = write!(
+                    s,
+                    r#"<path {attrs} d="{}"/>{nl}"#,
+                    path_data(&sh.path, prec)
+                );
+            }
+        }
     }
     if !defs.is_empty() {
         s.insert_str(
