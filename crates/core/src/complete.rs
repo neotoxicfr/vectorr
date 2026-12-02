@@ -40,7 +40,7 @@ fn seg_len(s: &PathSeg) -> f64 {
 }
 
 /// Points along a fitted curve, about one per pixel, first to last.
-fn curve_points(segs: &[PathSeg]) -> Vec<Point> {
+pub(crate) fn curve_points(segs: &[PathSeg]) -> Vec<Point> {
     let mut out = Vec::new();
     for s in segs {
         let n = (seg_len(s).ceil() as usize).clamp(1, 4096);

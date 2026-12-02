@@ -124,3 +124,30 @@ fn notched_rectangle_is_a_rectangle_minus_a_circle() {
     assert!(matches!(s.prim, Some(Prim::Rect { .. })), "{:?}", s.prim);
     assert!(matches!(s.cut, Some(Prim::Circle { .. })), "{:?}", s.cut);
 }
+
+#[test]
+fn wave_of_constant_width_is_one_stroke() {
+    // A sine wave drawn with a 4 px round pen.
+    let wave: Vec<(f64, f64)> = (0..=400)
+        .map(|k| {
+            let x = 20.0 + k as f64 * 0.4;
+            (x, 60.0 + 25.0 * (x / 25.0).sin())
+        })
+        .collect();
+    let pen = |x: f64, y: f64| {
+        wave.windows(2).any(|s| {
+            let ((ax, ay), (bx, by)) = (s[0], s[1]);
+            let (dx, dy) = (bx - ax, by - ay);
+            let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+            (x - ax - dx * t).hypot(y - ay - dy * t) < 2.0
+        })
+    };
+    let doc = run(render(220, 120, &[(&pen, [30, 30, 30])]));
+    let st = doc
+        .shapes
+        .iter()
+        .find_map(|s| s.stroke)
+        .expect("wave recognised as a stroke");
+    assert!((st.width - 4.0).abs() < 0.3, "{}", st.width);
+    assert_eq!(doc.shapes.len(), 2, "background and the stroke only");
+}

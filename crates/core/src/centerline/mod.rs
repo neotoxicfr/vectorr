@@ -1029,6 +1029,123 @@ fn stroke(c: &Chain, ink: &Ink, o: &Opts) -> Option<Shape> {
     })
 }
 
+/// Distance from `q` to the polyline `p`.
+fn dist_to(p: &[Point], q: Point) -> f64 {
+    p.windows(2)
+        .map(|s| {
+            let (a, d) = (s[0], s[1] - s[0]);
+            let t = if d.hypot2() > 0.0 {
+                ((q - a).dot(d) / d.hypot2()).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            q.distance(a + d * t)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A filled region that is a line of constant width (a wave drawn with a pen): its centre line
+/// stroked with that width, round caps and joins, or `None`. `mask` is the region and `cov`
+/// the coverage of its colour (anti-aliased edges), both on a `w`×`h` crop; `outline` the
+/// region's fitted outline (all loops) in crop coordinates. Accepted only when every outline
+/// point lies half the width away from the centre line (within 1.5 `tol`, `tol` / 2 on average).
+pub(crate) fn region_stroke(
+    mask: &[bool],
+    cov: Vec<f32>,
+    (w, h): (usize, usize),
+    outline: &[Point],
+    s: &Settings,
+    tol: f64,
+) -> Option<(BezPath, f64)> {
+    let o = Opts::new(s);
+    let (cs, dots) = chains(mask, w, h, &o);
+    if cs.is_empty() || !dots.is_empty() {
+        return None;
+    }
+    let ink = Ink {
+        w,
+        h,
+        cov,
+        rgb: vec![[0.0; 3]; w * h],
+        paper: [1.0; 3],
+        ink: [0.0; 3],
+        inverted: false,
+    };
+    // Every branch (lines crossing each other are branches meeting at junctions), all with
+    // the same width.
+    let mut path = BezPath::new();
+    let mut lines: Vec<Vec<Point>> = Vec::new();
+    let mut widths = Vec::new();
+    let mut tips = Vec::new();
+    for c in &cs {
+        // A tiny branch (between two close crossings) may give nothing: the outline check
+        // below still holds the result to the region.
+        let Some(sh) = stroke(c, &ink, &o) else {
+            continue;
+        };
+        widths.push((sh.stroke?.width as f64, arc_len(&c.pts)));
+        let mut v = Vec::new();
+        kurbo::flatten(&sh.path, 0.05, |el| match el {
+            kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => v.push(p),
+            kurbo::PathEl::ClosePath => {
+                if let Some(&f) = v.first() {
+                    v.push(f);
+                }
+            }
+            _ => {}
+        });
+        if v.len() < 2 {
+            return None;
+        }
+        if !c.closed {
+            if c.ends[0] == End::Tip {
+                tips.push(v[0]);
+            }
+            if c.ends[1] == End::Tip {
+                tips.push(v[v.len() - 1]);
+            }
+        }
+        lines.push(v);
+        path.extend(sh.path);
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    // The width of the longest branch; every branch long enough to measure must agree (a
+    // short one between two crossings has no clean profile: drawn at the common width).
+    let width = widths.iter().max_by(|a, b| a.1.total_cmp(&b.1))?.0;
+    if widths
+        .iter()
+        .any(|&(wd, len)| len >= 4.0 * width && (wd - width).abs() > tol)
+    {
+        return None;
+    }
+    let half = width * 0.5;
+    let dist = |q: Point| {
+        lines
+            .iter()
+            .map(|l| dist_to(l, q))
+            .fold(f64::INFINITY, f64::min)
+    };
+    // Both the outline and the centre line carry their own fitting error. The ends must be
+    // round: a square end deviates around it by 0.1 of the width on average, steadily, where
+    // noise does not (no matter below 1.5 px).
+    let (mut sum, mut tip_sum, mut tip_n) = (0.0, 0.0, 0usize);
+    for &q in outline {
+        let d = (dist(q) - half).abs();
+        if d > 1.5 * tol {
+            return None;
+        }
+        sum += d;
+        if tips.iter().any(|t| t.distance(q) < width) {
+            tip_sum += d;
+            tip_n += 1;
+        }
+    }
+    let round_ends = width < 1.5 || tip_n == 0 || tip_sum <= 0.05 * width * tip_n as f64;
+    (round_ends && sum <= 0.5 * tol * outline.len() as f64).then_some((path, width))
+}
+
 /// A dot: a near-zero-length stroke with round caps.
 fn dot(p: Point, width: f64, color: [f32; 3]) -> Shape {
     let mut path = BezPath::new();

@@ -1,7 +1,7 @@
 //! User settings and the vectorisation pipeline, with per-stage caching so that moving a
 //! slider only recomputes the stages it affects.
 
-use crate::doc::{Paint, Shape, VectorDoc};
+use crate::doc::{Paint, Shape, Stroke, VectorDoc};
 use crate::fit::{FitOpts, fit_all, loop_path, prim_segs, push_seg};
 use crate::gradient::{self, GradOpts};
 use crate::palette::{Feat, PaletteOpts, Purity, estimate, purity};
@@ -9,7 +9,7 @@ use crate::raster::Raster;
 use crate::segment::{Seg, SegOpts, segment};
 use crate::topo::{OUT, Topo, build};
 use crate::{Error, color};
-use kurbo::{Affine, BezPath, ParamCurve};
+use kurbo::{Affine, BezPath, ParamCurve, Point, Vec2};
 use rayon::prelude::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -436,6 +436,59 @@ fn assemble(
     } else {
         vec![None; nreg]
     };
+    // Bounding box and pixel count of each region, for lines of constant width.
+    let mut bbox = vec![(usize::MAX, usize::MAX, 0usize, 0usize, 0usize); nreg];
+    if s.stacking == Stacking::Stacked {
+        for (i, &rg) in g.region.iter().enumerate() {
+            let (x, y) = (i % w, i / w);
+            let b = &mut bbox[rg as usize];
+            (b.0, b.1, b.2, b.3, b.4) = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y), b.4 + 1);
+        }
+    }
+    // A solid region that is a long band of constant width becomes its stroked centre line.
+    let as_stroke = |r: usize, loops: &[crate::topo::Loop]| -> Option<(BezPath, f64)> {
+        if !matches!(g.paint[r], None | Some(Paint::Solid(_))) {
+            return None;
+        }
+        let runs: Vec<Vec<Point>> = loops
+            .iter()
+            .flat_map(|lp| lp.parts.iter())
+            .map(|&(ci, _)| crate::complete::curve_points(&curves.segs[ci as usize]))
+            .collect();
+        let len: f64 = runs
+            .iter()
+            .map(|p| p.windows(2).map(|q| q[0].distance(q[1])).sum::<f64>())
+            .sum();
+        let (x0, y0, x1, y1, n) = bbox[r];
+        let wid = 2.0 * n as f64 / len.max(1.0);
+        // Long enough that the shape of its ends (round here) matters little.
+        if wid > 24.0 || len < 20.0 * wid {
+            return None;
+        }
+        let (x0, y0) = (x0.saturating_sub(2), y0.saturating_sub(2));
+        let (x1, y1) = ((x1 + 3).min(w), (y1 + 3).min(h));
+        let (cw, ch) = (x1 - x0, y1 - y0);
+        let lab = g.reg_label[r];
+        let mut mask = vec![false; cw * ch];
+        let mut cov = vec![0f32; cw * ch];
+        for yy in 0..ch {
+            for xx in 0..cw {
+                let (i, k) = ((y0 + yy) * w + x0 + xx, yy * cw + xx);
+                if g.region[i] as usize == r {
+                    mask[k] = true;
+                    cov[k] = g.seg.own[i];
+                } else if g.seg.partner[i] == lab {
+                    cov[k] = 1.0 - g.seg.own[i];
+                }
+            }
+        }
+        let o = Vec2::new(x0 as f64, y0 as f64);
+        let local: Vec<Point> = runs.iter().flatten().map(|&p| p - o).collect();
+        let (mut p, wd) =
+            crate::centerline::region_stroke(&mask, cov, (cw, ch), &local, s, tol.max(0.5))?;
+        p.apply_affine(Affine::translate(o));
+        Some((p, wd))
+    };
     let mut items: Vec<(f64, usize, Vec<u32>, Shape)> = (0..nreg)
         .into_par_iter()
         .filter(|&r| !hidden[r])
@@ -475,6 +528,16 @@ fn assemble(
                 cut = cp.cut;
                 fronts = cp.fronts.clone();
             }
+            let mut line = None;
+            if s.stacking == Stacking::Stacked
+                && holes == 0
+                && prim.is_none()
+                && done[r].is_none()
+                && let Some((p, wd)) = as_stroke(r, loops)
+            {
+                path = p;
+                line = Some(wd * (sx * sy).sqrt());
+            }
             path.apply_affine(scale);
             let prim = prim.and_then(|p| p.scaled(sx, sy));
             let cut = cut.and_then(|p| p.scaled(sx, sy));
@@ -488,14 +551,24 @@ fn assemble(
                 Some(p) => scale_paint(p, scale),
                 None => Paint::Solid(feat_to_rgba(&g.pal[g.reg_label[r] as usize])),
             };
+            let (fill, stroke) = match (line, &fill) {
+                (Some(wd), Paint::Solid(c)) => (
+                    None,
+                    Some(Stroke {
+                        width: wd as f32,
+                        color: *c,
+                    }),
+                ),
+                _ => (Some(fill), None),
+            };
             Some((
                 outer.area,
                 r,
                 fronts,
                 Shape {
                     path,
-                    fill: Some(fill),
-                    stroke: None,
+                    fill,
+                    stroke,
                     prim,
                     cut,
                 },
