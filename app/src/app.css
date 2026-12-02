@@ -1,0 +1,170 @@
+/* Graphite: a neutral editor shell, so the only colours on screen are the image's own. */
+:root {
+  color-scheme: light dark;
+  --font: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Noto Sans", system-ui, sans-serif;
+
+  /* dark (default) */
+  --bg: #18191c;
+  --panel: #2b2d31;
+  --panel-2: #232428;
+  --edge: #111214;
+  --line: #3a3c42;
+  --text: #e8e8ea;
+  --dim: #a3a7ae;
+  --faint: #7c8089;
+  --field: #1e1f22;
+  --hover: #35373c;
+  --press: #3d4046;
+  --acc: #4c8dff;
+  --acc-press: #3a7af0;
+  --acc-text: #fff;
+  --ok: #57c98a;
+  --err: #ff7b72;
+  --err-bg: #3a1f22;
+  --focus: #8ab4ff;
+  --thumb: #fff;
+  --page-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  --pop-shadow: 0 16px 40px -8px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(0, 0, 0, 0.4);
+  --outline: #4c8dff;
+  --checker-a: #2a2b2f;
+  --checker-b: #232428;
+  --radius: 7px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #e9e9e6;
+    --panel: #fbfbfa;
+    --panel-2: #f2f2f0;
+    --edge: #d6d6d2;
+    --line: #dcdcd8;
+    --text: #1c1c1e;
+    --dim: #55555a;
+    --faint: #75757b;
+    --field: #fff;
+    --hover: #ececea;
+    --press: #e2e2df;
+    --acc: #2962e8;
+    --acc-press: #1f52cc;
+    --acc-text: #fff;
+    --ok: #1d7f46;
+    --err: #c4302b;
+    --err-bg: #fdecea;
+    --focus: #2962e8;
+    --thumb: #fff;
+    --page-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 14px 36px -12px rgba(0, 0, 0, 0.28);
+    --pop-shadow: 0 16px 40px -10px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(0, 0, 0, 0.08);
+    --outline: #2962e8;
+    --checker-a: #f4f4f2;
+    --checker-b: #e6e6e3;
+  }
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  font: 13px/1.45 var(--font);
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Buttons shared by the bars and panels */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--radius);
+  background: var(--hover);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--press);
+}
+
+.btn.primary {
+  background: var(--acc);
+  border-color: transparent;
+  color: var(--acc-text);
+  font-weight: 600;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--acc-press);
+}
+
+.btn.ghost {
+  background: none;
+  border-color: transparent;
+}
+
+.btn.ghost:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.btn.icon-only {
+  width: 30px;
+  padding: 0;
+  justify-content: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

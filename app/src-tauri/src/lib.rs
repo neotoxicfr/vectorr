@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::ipc::Response;
+use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Emitter, State};
 use vectorr_core::{
     Background, Colors, Control, Mode, Raster, Refine, Session, Settings, Stacking, Stage,
@@ -22,6 +22,8 @@ const PREVIEW_SIDE: u32 = 1200;
 
 struct Loaded {
     name: String,
+    /// The source as PNG, for display (the webview cannot show every input format).
+    png: Arc<Vec<u8>>,
     full: Arc<Mutex<Session>>,
     preview: Option<Arc<Mutex<Session>>>,
 }
@@ -131,6 +133,13 @@ struct ResultEvt {
     millis: u64,
     bytes: usize,
     palette: Vec<String>,
+    layers: Vec<LayerDto>,
+}
+
+#[derive(Serialize, Clone)]
+struct LayerDto {
+    color: String,
+    shapes: usize,
 }
 
 #[derive(Serialize, Clone)]
@@ -141,6 +150,7 @@ struct ProgressEvt {
 }
 
 #[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 struct FidelityEvt {
     job: u64,
     ssim: f64,
@@ -162,8 +172,10 @@ fn load(state: &AppState, name: String, src: Raster) -> ImageInfo {
     };
     let preview = ((src.w as u64 * src.h as u64) > PREVIEW_PIXELS)
         .then(|| Arc::new(Mutex::new(Session::new(src.fit_within(PREVIEW_SIDE)))));
+    let png = Arc::new(encode_png(&src));
     *state.img.lock().expect("state") = Some(Loaded {
         name,
+        png,
         full: Arc::new(Mutex::new(Session::new(src))),
         preview,
     });
@@ -172,7 +184,7 @@ fn load(state: &AppState, name: String, src: Raster) -> ImageInfo {
 }
 
 #[tauri::command]
-fn open_path(state: State<'_, AppState>, path: String) -> Result<ImageInfo, String> {
+async fn open_path(state: State<'_, AppState>, path: String) -> Result<ImageInfo, String> {
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
     let p = std::path::Path::new(&path);
     let ext = p
@@ -188,46 +200,88 @@ fn open_path(state: State<'_, AppState>, path: String) -> Result<ImageInfo, Stri
     Ok(load(&state, name, src))
 }
 
-/// Image from RGBA bytes (clipboard paste), `w × h × 4` bytes.
+/// Image sent as a raw body: RGBA pixels when the `x-width` / `x-height` headers are set
+/// (clipboard paste), otherwise an encoded file whose name is in `x-name`.
 #[tauri::command]
-fn open_rgba(
-    state: State<'_, AppState>,
-    w: u32,
-    h: u32,
-    rgba: Vec<u8>,
-) -> Result<ImageInfo, String> {
-    if rgba.len() != w as usize * h as usize * 4 || w == 0 || h == 0 {
-        return Err("invalid image data".into());
+async fn open_bytes(state: State<'_, AppState>, request: Request<'_>) -> Result<ImageInfo, String> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("expected raw bytes".into());
+    };
+    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok());
+    let dim = |k: &str| header(k).and_then(|v| v.parse::<u32>().ok());
+    if let (Some(w), Some(h)) = (dim("x-width"), dim("x-height")) {
+        if w == 0 || h == 0 || bytes.len() as u64 != w as u64 * h as u64 * 4 {
+            return Err("invalid image data".into());
+        }
+        return Ok(load(
+            &state,
+            "collage".into(),
+            Raster::from_rgba8(w, h, bytes),
+        ));
     }
-    Ok(load(
-        &state,
-        "collage".into(),
-        Raster::from_rgba8(w, h, &rgba),
-    ))
+    let name = header("x-name").unwrap_or("image");
+    let p = std::path::Path::new(name);
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_lowercase);
+    let src = decode(bytes, ext.as_deref()).map_err(|e| e.to_string())?;
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+    Ok(load(&state, stem.to_string(), src))
 }
 
 /// The loaded image as PNG (for display: the webview cannot show every input format).
 #[tauri::command]
-fn source_png(state: State<'_, AppState>) -> Result<Response, String> {
-    let guard = state.img.lock().expect("state");
-    let img = guard.as_ref().ok_or("no image")?;
-    let full = img.full.lock().expect("session");
-    let src = full.source();
+async fn source_png(state: State<'_, AppState>) -> Result<Response, String> {
+    let png = state
+        .img
+        .lock()
+        .expect("state")
+        .as_ref()
+        .ok_or("no image")?
+        .png
+        .clone();
+    Ok(Response::new(png.as_ref().clone()))
+}
+
+fn encode_png(src: &Raster) -> Vec<u8> {
     let mut out = Vec::new();
     let enc = image::codecs::png::PngEncoder::new_with_quality(
         &mut out,
         image::codecs::png::CompressionType::Fast,
         image::codecs::png::FilterType::Sub,
     );
-    image::ImageEncoder::write_image(
+    // Writing to memory only fails on absurd sizes, which decode already refuses.
+    let _ = image::ImageEncoder::write_image(
         enc,
         &src.to_rgba8(),
         src.w,
         src.h,
         image::ExtendedColorType::Rgba8,
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(Response::new(out))
+    );
+    out
+}
+
+/// Colours of the result with their shape count, in palette order (fills, or strokes for line art).
+fn layers(doc: &VectorDoc) -> Vec<LayerDto> {
+    let mut out: Vec<([u8; 4], usize)> = Vec::new();
+    for s in &doc.shapes {
+        let c = match (&s.fill, &s.stroke) {
+            (Some(p), _) => p.average(),
+            (None, Some(st)) => st.color,
+            (None, None) => continue,
+        };
+        match out.iter_mut().find(|(k, _)| k[..3] == c[..3]) {
+            Some((_, n)) => *n += 1,
+            None => out.push((c, 1)),
+        }
+    }
+    out.into_iter()
+        .map(|(c, shapes)| LayerDto {
+            color: hex(c),
+            shapes,
+        })
+        .collect()
 }
 
 fn stage_name(s: Stage) -> &'static str {
@@ -253,6 +307,7 @@ fn result_evt(job: u64, preview: bool, doc: &VectorDoc) -> ResultEvt {
         colors: doc.stats.colors,
         millis: doc.stats.millis,
         palette: doc.palette.iter().map(|&c| hex(c)).collect(),
+        layers: layers(doc),
     }
 }
 
@@ -388,7 +443,11 @@ fn format_of(s: &str) -> Option<Format> {
 
 /// Saves the last full result; returns the paths written.
 #[tauri::command]
-fn save(state: State<'_, AppState>, path: String, opts: ExportDto) -> Result<Vec<String>, String> {
+async fn save(
+    state: State<'_, AppState>,
+    path: String,
+    opts: ExportDto,
+) -> Result<Vec<String>, String> {
     let guard = state.last.lock().expect("state");
     let doc = guard.as_ref().ok_or("nothing to save yet")?;
     let f = format_of(&opts.format).ok_or("unknown format")?;
@@ -456,7 +515,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
-            open_path, open_rgba, source_png, vectorize, cancel, save, svg_text, image_name
+            open_path, open_bytes, source_png, vectorize, cancel, save, svg_text, image_name
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vectorr");
