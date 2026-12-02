@@ -1,10 +1,15 @@
 //! Vectorr engine: bitmap in, vector art out. No user-interface code lives here.
 
+// Indexed loops over channels, matrix rows and pixel neighbourhoods read better than
+// iterator chains in numeric code.
+#![allow(clippy::needless_range_loop)]
+
 pub mod color;
 pub mod decode;
 pub mod doc;
 pub mod export;
 pub mod fit;
+pub mod gradient;
 pub mod metrics;
 pub mod palette;
 pub mod pipeline;

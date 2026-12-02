@@ -3,6 +3,7 @@
 
 use crate::doc::{Paint, Shape, VectorDoc};
 use crate::fit::{FitOpts, fit_all, loop_path};
+use crate::gradient::{self, GradOpts};
 use crate::palette::{Feat, PaletteOpts, Purity, estimate, purity};
 use crate::raster::Raster;
 use crate::segment::{Seg, SegOpts, segment};
@@ -141,9 +142,13 @@ struct Prepared {
 }
 
 struct Segmented {
-    key: (u32, Colors),
+    key: (u32, Colors, bool),
     pal: Vec<Feat>,
     seg: Seg,
+    /// Final regions (after gradient merging) and, per region, its palette label and paint.
+    region: Vec<u32>,
+    reg_label: Vec<u16>,
+    paint: Vec<Option<Paint>>,
     topo: Topo,
 }
 
@@ -225,7 +230,7 @@ impl Session {
         let (w, h) = (p.src.w as usize, p.src.h as usize);
         let n = (w * h) as f64;
 
-        let seg_key = (s.detail.to_bits(), s.colors.clone());
+        let seg_key = (s.detail.to_bits(), s.colors.clone(), s.gradients);
         if self.segmented.as_ref().is_none_or(|g| g.key != seg_key) {
             c.step(Stage::Palette)?;
             let d = s.detail;
@@ -259,13 +264,37 @@ impl Session {
                     .round() as u32,
             };
             let seg = segment(&p.feat, w, h, &pal, &so);
+            let (region, nreg, paint) = if s.gradients {
+                let noise = p.purity.tau * 100.0 * 0.5;
+                let m = gradient::merge(
+                    &p.feat,
+                    &seg,
+                    &GradOpts {
+                        soft: 2.0 + noise,
+                        tol: lerp(3.5, 1.5, d),
+                    },
+                );
+                (m.region, m.nreg, m.paint)
+            } else {
+                (
+                    seg.region.clone(),
+                    seg.regions.len(),
+                    vec![None; seg.regions.len()],
+                )
+            };
+            let mut reg_label = vec![0u16; nreg];
+            for (i, &r) in region.iter().enumerate() {
+                reg_label[r as usize] = seg.label[i];
+            }
             c.step(Stage::Trace)?;
-            let (region, nreg) = (&seg.region, seg.regions.len());
-            let topo = build(region, nreg, w, h, &seg.diag);
+            let topo = build(&region, nreg, w, h, &seg.diag);
             self.segmented = Some(Segmented {
                 key: seg_key,
                 pal,
                 seg,
+                region,
+                reg_label,
+                paint,
                 topo,
             });
             self.fitted = None;
@@ -295,31 +324,44 @@ impl Session {
     }
 }
 
+/// Applies the source→output scale to gradient geometry.
+fn scale_paint(p: &Paint, a: Affine) -> Paint {
+    match p {
+        Paint::Solid(c) => Paint::Solid(*c),
+        Paint::Linear { p0, p1, stops } => Paint::Linear {
+            p0: a * *p0,
+            p1: a * *p1,
+            stops: stops.clone(),
+        },
+        Paint::Radial { c, r, stops } => {
+            let k = a.as_coeffs();
+            Paint::Radial {
+                c: a * *c,
+                r: r * 0.5 * (k[0].abs() + k[3].abs()),
+                stops: stops.clone(),
+            }
+        }
+    }
+}
+
 /// Regions removed by the background option: those of the most common border colour that
 /// touch the border.
 fn background_regions(g: &Segmented, w: usize, h: usize) -> Vec<bool> {
     let seg = &g.seg;
     let mut count = vec![0usize; g.pal.len()];
-    let mut touches = vec![false; seg.regions.len()];
-    for x in 0..w {
-        for y in [0, h - 1] {
-            let i = y * w + x;
-            count[seg.label[i] as usize] += 1;
-            touches[seg.region[i] as usize] = true;
-        }
-    }
-    for y in 0..h {
-        for x in [0, w - 1] {
-            let i = y * w + x;
-            count[seg.label[i] as usize] += 1;
-            touches[seg.region[i] as usize] = true;
-        }
+    let mut touches = vec![false; g.reg_label.len()];
+    let border = (0..w)
+        .flat_map(|x| [x, (h - 1) * w + x])
+        .chain((0..h).flat_map(|y| [y * w, y * w + w - 1]));
+    for i in border {
+        count[seg.label[i] as usize] += 1;
+        touches[g.region[i] as usize] = true;
     }
     let bg = (0..count.len()).max_by_key(|&k| count[k]).unwrap_or(0) as u16;
-    seg.regions
+    g.reg_label
         .iter()
         .zip(&touches)
-        .map(|(r, &t)| t && r.label == bg)
+        .map(|(&l, &t)| t && l == bg)
         .collect()
 }
 
@@ -330,12 +372,11 @@ fn assemble(
     (w, h): (usize, usize),
     (ow, oh): (u32, u32),
 ) -> VectorDoc {
-    let seg = &g.seg;
-    let nreg = seg.regions.len();
-    let mut hidden: Vec<bool> = seg
-        .regions
+    let nreg = g.reg_label.len();
+    let mut hidden: Vec<bool> = g
+        .reg_label
         .iter()
-        .map(|r| g.pal[r.label as usize][3] < 0.02)
+        .map(|&l| g.pal[l as usize][3] < 0.02)
         .collect();
     if s.background == Background::Remove {
         for (hd, b) in hidden.iter_mut().zip(background_regions(g, w, h)) {
@@ -388,12 +429,15 @@ fn assemble(
                 }
             }
             path.apply_affine(scale);
-            let color = feat_to_rgba(&g.pal[seg.regions[r].label as usize]);
+            let fill = match &g.paint[r] {
+                Some(p) => scale_paint(p, scale),
+                None => Paint::Solid(feat_to_rgba(&g.pal[g.reg_label[r] as usize])),
+            };
             Some((
                 outer.area,
                 Shape {
                     path,
-                    fill: Some(Paint::Solid(color)),
+                    fill: Some(fill),
                     stroke: None,
                 },
             ))
