@@ -11,7 +11,9 @@ use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State};
 use vectorr_core::{
     Background, Colors, Control, Mode, Raster, Refine, Session, Settings, Stacking, Stage,
-    VectorDoc, decode, export::svg, fidelity,
+    VectorDoc, decode,
+    export::{ExportOptions, Format, GcodeOptions, export, export_split, svg},
+    fidelity,
 };
 
 /// Images above this many pixels get a reduced preview first.
@@ -348,16 +350,92 @@ fn cancel(state: State<'_, AppState>) {
     }
 }
 
-/// Saves the last full result. `format`: "svg" (readable) or "svg-compact".
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportDto {
+    format: String,
+    scale: f64,
+    /// `#rrggbb`, or none for a transparent background.
+    background: Option<String>,
+    jpeg_quality: u8,
+    /// One file per colour, named `<stem>-couleur-rrggbb.<ext>` next to `path`.
+    split: bool,
+    gcode_feed: f64,
+    gcode_power: u32,
+    mm_per_px: f64,
+}
+
+fn format_of(s: &str) -> Option<Format> {
+    Some(match s {
+        "svg" => Format::Svg,
+        "svg-compact" => Format::SvgCompact,
+        "pdf" => Format::Pdf,
+        "ai" => Format::Ai,
+        "eps" => Format::Eps,
+        "dxf" => Format::Dxf,
+        "dxf-lines" => Format::DxfLines,
+        "emf" => Format::Emf,
+        "hpgl" => Format::Hpgl,
+        "gcode" => Format::Gcode,
+        "png" => Format::Png,
+        "jpg" => Format::Jpg,
+        "webp" => Format::Webp,
+        "tiff" => Format::Tiff,
+        "bmp" => Format::Bmp,
+        _ => return None,
+    })
+}
+
+/// Saves the last full result; returns the paths written.
 #[tauri::command]
-fn save(state: State<'_, AppState>, path: String, format: String) -> Result<(), String> {
+fn save(state: State<'_, AppState>, path: String, opts: ExportDto) -> Result<Vec<String>, String> {
     let guard = state.last.lock().expect("state");
     let doc = guard.as_ref().ok_or("nothing to save yet")?;
-    let bytes = match format.as_str() {
-        "svg-compact" => svg::write(doc, true).into_bytes(),
-        _ => svg::write(doc, false).into_bytes(),
+    let f = format_of(&opts.format).ok_or("unknown format")?;
+    let o = ExportOptions {
+        scale: opts.scale,
+        background: opts
+            .background
+            .as_deref()
+            .and_then(parse_hex)
+            .map(|[r, g, b]| [r, g, b, 255]),
+        jpeg_quality: opts.jpeg_quality.clamp(1, 100),
+        gcode: GcodeOptions {
+            feed: opts.gcode_feed,
+            power: opts.gcode_power,
+            mm_per_px: opts.mm_per_px,
+            ..GcodeOptions::default()
+        },
+        hpgl_mm_per_px: opts.mm_per_px,
     };
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())
+    let path = std::path::PathBuf::from(path);
+    if !opts.split {
+        let bytes = export(doc, f, &o).map_err(|e| e.to_string())?;
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        return Ok(vec![path.display().to_string()]);
+    }
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("vectorr");
+    let dir = path.parent().unwrap_or(std::path::Path::new("."));
+    let mut written = Vec::new();
+    for (name, bytes) in export_split(doc, f, &o).map_err(|e| e.to_string())? {
+        let p = dir.join(format!("{stem}-{name}.{}", f.extension()));
+        std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
+        written.push(p.display().to_string());
+    }
+    Ok(written)
+}
+
+/// Readable SVG of the last full result, for the clipboard.
+#[tauri::command]
+fn svg_text(state: State<'_, AppState>) -> Result<String, String> {
+    let guard = state.last.lock().expect("state");
+    Ok(svg::write(
+        guard.as_ref().ok_or("nothing to copy yet")?,
+        false,
+    ))
 }
 
 /// Name of the loaded image (for the default file name when saving).
@@ -378,7 +456,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
-            open_path, open_rgba, source_png, vectorize, cancel, save, image_name
+            open_path, open_rgba, source_png, vectorize, cancel, save, svg_text, image_name
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vectorr");
