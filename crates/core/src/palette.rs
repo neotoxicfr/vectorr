@@ -327,22 +327,9 @@ pub fn estimate(f: &[Feat], pure: &[bool], o: &PaletteOpts) -> Vec<Feat> {
         }
     }
     let mut centres: Vec<Feat> = cls.iter().map(|c| mean(&bins, &c.idx).0).collect();
-
-    // Global refinement: weighted Lloyd on the bins.
-    for _ in 0..8 {
-        let assign: Vec<usize> = bins.par_iter().map(|b| nearest(&centres, &b.f).0).collect();
-        let mut acc = vec![([0f64; 4], 0f64); centres.len()];
-        for (b, &a) in bins.iter().zip(&assign) {
-            for k in 0..4 {
-                acc[a].0[k] += b.f[k] as f64 * b.w as f64;
-            }
-            acc[a].1 += b.w as f64;
-        }
-        for (c, (s, w)) in centres.iter_mut().zip(&acc) {
-            if *w > 0.0 {
-                *c = s.map(|v| (v / w) as f32);
-            }
-        }
+    lloyd(&bins, &mut centres);
+    if add_peaks(&bins, &mut centres, o) {
+        lloyd(&bins, &mut centres);
     }
 
     // Drop blends: a centre lying between two others and seen mostly on edges.
@@ -404,6 +391,63 @@ pub fn estimate(f: &[Feat], pure: &[bool], o: &PaletteOpts) -> Vec<Feat> {
     let mut order: Vec<usize> = (0..centres.len()).collect();
     order.sort_by(|&a, &b| acc[b].2.total_cmp(&acc[a].2));
     order.into_iter().map(|i| centres[i]).collect()
+}
+
+/// Global refinement: weighted Lloyd on the bins.
+fn lloyd(bins: &[Bin], centres: &mut [Feat]) {
+    for _ in 0..8 {
+        let assign: Vec<usize> = bins.par_iter().map(|b| nearest(centres, &b.f).0).collect();
+        let mut acc = vec![([0f64; 4], 0f64); centres.len()];
+        for (b, &a) in bins.iter().zip(&assign) {
+            for k in 0..4 {
+                acc[a].0[k] += b.f[k] as f64 * b.w as f64;
+            }
+            acc[a].1 += b.w as f64;
+        }
+        for (c, (s, w)) in centres.iter_mut().zip(&acc) {
+            if *w > 0.0 {
+                *c = s.map(|v| (v / w) as f32);
+            }
+        }
+    }
+}
+
+/// Flat colours the splits missed. A cluster cut along a gradient (a sky) gives two halves too
+/// close to keep, and is never split again: a flat area lying on that gradient stays merged in
+/// it. A flat area is a peak of pure pixels (its neighbourhood holds far more than the ring
+/// around it), unlike a gradient, which spreads them evenly; each peak far from every centre
+/// becomes a colour. Returns whether any was added.
+fn add_peaks(bins: &[Bin], centres: &mut Vec<Feat>, o: &PaletteOpts) -> bool {
+    const R: f32 = 0.03;
+    let mut cand: Vec<usize> = (0..bins.len())
+        .filter(|&i| bins[i].pure >= o.min_support)
+        .collect();
+    cand.sort_by(|&a, &b| bins[b].pure.total_cmp(&bins[a].pure));
+    cand.truncate(64);
+    let mut added = false;
+    for i in cand {
+        if centres.len() >= o.max_colors {
+            break;
+        }
+        let (mut core, mut ring, mut sum) = (0f32, 0f32, [0f32; 4]);
+        for b in bins {
+            let d2 = fdist2(&b.f, &bins[i].f);
+            if d2 < R * R {
+                core += b.pure;
+                for k in 0..4 {
+                    sum[k] += b.f[k] * b.pure;
+                }
+            } else if d2 < 4.0 * R * R {
+                ring += b.pure;
+            }
+        }
+        let c = sum.map(|v| v / core.max(1e-6));
+        if core >= 3.0 * ring && nearest(centres, &c).1 >= o.min_sep * o.min_sep {
+            centres.push(c);
+            added = true;
+        }
+    }
+    added
 }
 
 /// Index and squared distance of the nearest centre.

@@ -309,3 +309,34 @@ fn no_fitted_curve_doubles_back_on_the_corpus() {
     }
     assert!(checked >= 10, "{checked} images");
 }
+
+/// A flat area whose colour cluster is cut along a gradient (snow caps among mountains under a
+/// sky ramp) keeps its own colour: the palette adds such peaks after splitting.
+#[test]
+fn flat_peak_beside_a_gradient_keeps_its_colour() {
+    use resvg::{tiny_skia, usvg};
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/gen/landscape.svg");
+    let text = std::fs::read_to_string(&path).expect("svg");
+    let tree = usvg::Tree::from_str(&text, &usvg::Options::default()).expect("parsed");
+    let (w, h) = (tree.size().width() as u32, tree.size().height() as u32);
+    let mut pm = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+    resvg::render(&tree, tiny_skia::Transform::identity(), &mut pm.as_mut());
+    let px: Vec<u8> = pm
+        .pixels()
+        .iter()
+        .flat_map(|p| {
+            let c = p.demultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        })
+        .collect();
+    let doc = run(Raster::from_rgba8(w, h, &px));
+    let snow = [0xf2u8, 0xd7, 0xe6];
+    assert!(
+        doc.palette
+            .iter()
+            .any(|c| (0..3).all(|k| (c[k] as i32 - snow[k] as i32).abs() <= 6)),
+        "{:?}",
+        doc.palette
+    );
+}

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b2d6e"/>
+      <stop offset="0.55" stop-color="#c2547a"/>
+      <stop offset="1" stop-color="#ffb066"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#fff6c8"/>
+      <stop offset="1" stop-color="#ffd166"/>
+    </radialGradient>
+    <linearGradient id="lake" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5b4b8a"/>
+      <stop offset="1" stop-color="#23264f"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="520" fill="url(#sky)"/>
+  <circle cx="520" cy="250" r="78" fill="url(#sun)"/>
+  <!-- far range -->
+  <path d="M0 300 L90 220 L150 262 L240 168 L330 270 L400 230 L470 290 L560 200 L650 268 L720 222 L800 280 L800 372 L0 372Z" fill="#7a4f8c"/>
+  <path d="M240 168 L272 205 L255 200 L243 214 L228 196 L213 202Z M560 200 L590 232 L573 228 L561 240 L548 226 L534 230Z" fill="#f2d7e6"/>
+  <!-- near hills -->
+  <path d="M0 330 C120 280 220 300 320 330 C430 362 540 300 660 316 C720 324 770 340 800 350 L800 372 L0 372Z" fill="#4a3a78"/>
+  <!-- lake -->
+  <rect y="370" width="800" height="150" fill="url(#lake)"/>
+  <rect x="470" y="388" width="100" height="6" rx="3" fill="#ffd166" opacity="0.85"/>
+  <rect x="490" y="404" width="60" height="5" rx="2.5" fill="#ffd166" opacity="0.7"/>
+  <rect x="505" y="418" width="30" height="4" rx="2" fill="#ffd166" opacity="0.55"/>
+  <!-- shore and pines -->
+  <path d="M0 520 L0 430 C60 418 120 424 190 446 C240 462 280 490 300 520Z" fill="#1b1d3f"/>
+  <g fill="#14162f">
+    <path d="M40 430 L62 360 L84 430Z M50 400 L62 336 L74 400Z"/>
+    <path d="M100 436 L128 344 L156 440Z M112 396 L128 316 L144 396Z"/>
+    <path d="M170 450 L190 392 L210 456Z"/>
+  </g>
+  <!-- balloon -->
+  <g transform="translate(250 92)">
+    <path d="M0 0 C-34 0 -50 26 -50 52 C-50 82 -16 104 -8 124 L8 124 C16 104 50 82 50 52 C50 26 34 0 0 0Z" fill="#ef476f"/>
+    <path d="M0 0 C-14 0 -20 26 -20 52 C-20 82 -6 104 -4 124 L4 124 C6 104 20 82 20 52 C20 26 14 0 0 0Z" fill="#ffd166"/>
+    <path d="M-8 124 L-6 138 L6 138 L8 124" fill="none" stroke="#2b2d6e" stroke-width="2"/>
+    <rect x="-9" y="138" width="18" height="14" rx="2" fill="#8c5a3c"/>
+  </g>
+  <!-- birds -->
+  <g fill="none" stroke="#2b2d6e" stroke-width="3" stroke-linecap="round">
+    <path d="M600 110 q10 -10 20 0 q10 -10 20 0"/>
+    <path d="M650 140 q7 -7 14 0 q7 -7 14 0"/>
+  </g>
+</svg>

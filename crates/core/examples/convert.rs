@@ -1,4 +1,4 @@
-//! `cargo run --release --example convert -- <image> <out.svg> [detail] [smoothness] [corners]`
+//! `cargo run --release --example convert -- <image> <out.svg> [detail] [smoothness] [corners] [cut] [geo] [nograd]`
 //! Vectorises one image and prints timing and fidelity.
 
 use vectorr_core::{Control, Session, Settings, decode, export::svg, fidelity};
@@ -28,6 +28,7 @@ fn main() {
         s.stacking = vectorr_core::Stacking::Cutouts;
     }
     s.geometric = a.iter().skip(6).any(|v| v == "geo");
+    s.gradients = !a.iter().skip(6).any(|v| v == "nograd");
     let mut sess = Session::new(src.clone());
     let t0 = std::time::Instant::now();
     let ctl = Control {
