@@ -9,6 +9,14 @@ fn main() {
         eprintln!("usage: convert <image> <out.svg> [detail] [smoothness] [corners]");
         std::process::exit(2);
     }
+    // With the `tune` feature: TUNE="name=value,name=value" overrides tuning constants.
+    #[cfg(feature = "tune")]
+    if let Ok(t) = std::env::var("TUNE") {
+        for kv in t.split(',').filter(|s| !s.is_empty()) {
+            let (k, v) = kv.split_once('=').expect("name=value");
+            vectorr_core::tune::set_tune(k, Some(v.parse().expect("number")));
+        }
+    }
     let bytes = std::fs::read(&a[1]).expect("read input");
     let src = decode(&bytes, None).expect("decode");
     let mut s = Settings::default();

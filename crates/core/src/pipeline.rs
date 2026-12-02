@@ -151,7 +151,7 @@ struct Prepared {
 }
 
 struct Segmented {
-    key: (u32, Colors, bool),
+    key: (u32, Colors, bool, bool),
     pal: Vec<Feat>,
     seg: Seg,
     /// Final regions (after gradient merging) and, per region, its palette label and paint.
@@ -276,7 +276,8 @@ impl Session {
         let (w, h) = (p.src.w as usize, p.src.h as usize);
         let n = (w * h) as f64;
 
-        let seg_key = (s.detail.to_bits(), s.colors.clone(), s.gradients);
+        let photo = mode == Mode::Photo;
+        let seg_key = (s.detail.to_bits(), s.colors.clone(), s.gradients, photo);
         if self.segmented.as_ref().is_none_or(|g| g.key != seg_key) {
             c.step(Stage::Palette)?;
             let d = s.detail;
@@ -304,11 +305,24 @@ impl Session {
             };
             c.step(Stage::Segment)?;
             let so = SegOpts {
-                lambda: lerp(2.4, 0.4, d) * tune("seg.lambda", 1.0) as f32,
+                lambda: lerp(2.4, 0.4, d)
+                    * tune("seg.lambda", 1.0) as f32
+                    * if photo {
+                        tune("photo.lambda", 0.5) as f32
+                    } else {
+                        1.0
+                    },
                 tau: p.purity.tau,
-                min_area: (n * logl(3e-4, 1e-6, d) * tune("seg.min_area", 1.0))
-                    .max(lerp(4.0, 1.0, d) as f64)
-                    .round() as u32,
+                min_area: (n
+                    * logl(3e-4, 1e-6, d)
+                    * tune("seg.min_area", 1.0)
+                    * if photo {
+                        tune("photo.min_area", 0.25)
+                    } else {
+                        1.0
+                    })
+                .max(lerp(4.0, 1.0, d) as f64)
+                .round() as u32,
             };
             let mut seg = segment(&p.feat, w, h, &pal, &so);
             let (region, nreg, paint, reg_label) = if s.gradients {
