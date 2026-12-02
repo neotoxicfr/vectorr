@@ -351,8 +351,12 @@ async fn guard(req: Request, next: Next) -> Response {
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
         .map(|o| o.split_once("://").map_or(o, |(_, rest)| rest));
-    let foreign = matches!(site, Some("cross-site" | "same-site"))
-        || origin.is_some_and(|o| o != "null" && Some(o) != host);
+    // Sec-Fetch-Site first: a reverse proxy may rewrite Host (nginx does by default), so the
+    // Origin/Host comparison is only for browsers too old to send it.
+    let foreign = match site {
+        Some(s) => s == "cross-site" || s == "same-site",
+        None => origin.is_some_and(|o| o != "null" && Some(o) != host),
+    };
     if req.uri().path().starts_with("/api/") && foreign {
         return (StatusCode::FORBIDDEN, "cross-site request refused").into_response();
     }

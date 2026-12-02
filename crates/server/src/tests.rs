@@ -196,7 +196,12 @@ async fn cross_site_calls_are_refused() {
         assert_eq!(code, StatusCode::FORBIDDEN, "{k}: {v}");
     }
     assert!(st.sessions.lock().expect("sessions").is_empty());
-    // The interface itself: same origin.
+    // The interface itself: same origin, also behind a proxy that rewrites Host.
+    let mut req = foreign("origin", "https://vectorr.example.com");
+    req.headers_mut()
+        .insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+    let (code, _, _) = call(&app, req).await;
+    assert_eq!(code, StatusCode::OK);
     let (code, h, _) = call(&app, foreign("origin", "http://nas.local:8080")).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(h["x-content-type-options"], "nosniff");
