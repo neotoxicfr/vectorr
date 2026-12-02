@@ -117,7 +117,7 @@ fn intersect(p: Point, d: Vec2, q: Point, e: Vec2) -> Option<Point> {
 }
 
 /// Samples, corner flags and whether the curve is mostly anti-aliased.
-fn samples(c: &Curve, seg: &Seg, o: &FitOpts) -> (Vec<Point>, Vec<bool>, bool) {
+pub(crate) fn samples(c: &Curve, seg: &Seg, o: &FitOpts) -> (Vec<Point>, Vec<bool>, bool) {
     let n = c.pts.len();
     let border = c.left == OUT || c.right == OUT;
     let mut pts = Vec::with_capacity(n + 2);
@@ -645,7 +645,7 @@ pub(crate) fn prim_segs(pr: Prim, tol: f64) -> Vec<PathSeg> {
 
 /// Distance a cubic travels backwards along its chord (0 for a curve that only moves
 /// forward); a fitted cubic doubling back on itself shows a small loop.
-fn backtrack(c: &kurbo::CubicBez) -> f64 {
+pub(crate) fn backtrack(c: &kurbo::CubicBez) -> f64 {
     let ch = c.p3 - c.p0;
     let len = ch.hypot();
     if len < 1e-9 {
@@ -971,13 +971,16 @@ pub(crate) fn rect_at(p: &[Point], rot: f64, tol: f64) -> Option<Prim> {
     if r > 0.6 * rmax && hw.max(hh) < 1.5 * rmax {
         return None;
     }
-    Some(Prim::Rect {
+    let pr = Prim::Rect {
         c: Point::new(mx * cs - my * sn, mx * sn + my * cs),
         w: 2.0 * hw,
         h: 2.0 * hh,
         rot,
         r,
-    })
+    };
+    // The box above reaches the outermost points (a corner that bulges, a stair step):
+    // least squares over all of them puts the sides where most points are.
+    Some(crate::refine::refine_prim(pr, p, tol, 3).unwrap_or(pr))
 }
 
 /// Evaluates the end point of a segment list (for checks).

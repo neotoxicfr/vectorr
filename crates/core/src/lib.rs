@@ -18,6 +18,7 @@ pub mod palette;
 pub mod pipeline;
 pub mod pixelart;
 pub mod raster;
+pub mod refine;
 pub mod render;
 pub mod segment;
 pub mod snap;

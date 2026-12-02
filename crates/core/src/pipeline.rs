@@ -162,7 +162,7 @@ struct Segmented {
 }
 
 struct Fitted {
-    key: (u32, u32, bool),
+    key: (u32, u32, bool, Refine),
     curves: crate::fit::Fitted,
 }
 
@@ -368,7 +368,12 @@ impl Session {
         }
         let g = self.segmented.as_ref().expect("segmented");
 
-        let fit_key = (s.smoothness.to_bits(), s.corners.to_bits(), s.geometric);
+        let fit_key = (
+            s.smoothness.to_bits(),
+            s.corners.to_bits(),
+            s.geometric,
+            s.refine,
+        );
         if self.fitted.as_ref().is_none_or(|f| f.key != fit_key) {
             c.step(Stage::Fit)?;
             let o = FitOpts {
@@ -378,6 +383,14 @@ impl Session {
                 smooth: lerp(0.25, 2.5, s.smoothness) as f64 * tune("fit.smooth", 1.0),
             };
             let mut curves = fit_all(&g.topo, &g.seg, &o);
+            let rounds = match s.refine {
+                Refine::Off => 0,
+                Refine::Fast => 2,
+                Refine::Best => 6,
+            };
+            crate::refine::refine(&mut curves, &g.topo, &g.seg, &o, rounds, |r| {
+                g.pal[g.reg_label[r as usize] as usize]
+            });
             if s.geometric {
                 crate::snap::snap(&mut curves, w, h, &g.topo.regions, o.tol);
             }
