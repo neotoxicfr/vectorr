@@ -93,6 +93,14 @@ export interface Backend {
   listen(e: Events): Promise<() => void>;
   /** Files dropped on the window: hover state, then the opened image. */
   onDrop(hover: (over: boolean) => void, opened: (p: Promise<ImageInfo>) => void): Promise<() => void>;
+  /** A newer version this copy can install by itself (desktop installs only), or null. */
+  update(): Promise<Update | null>;
+}
+
+export interface Update {
+  version: string;
+  /** Downloads, installs and restarts the app. */
+  install(): Promise<void>;
 }
 
 export const EXT: Record<Format, string> = {

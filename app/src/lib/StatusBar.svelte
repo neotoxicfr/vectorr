@@ -1,8 +1,27 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { app } from "./state.svelte";
+  import { backend, type Update } from "./backend";
   import { t, num, num1, bytes } from "./i18n";
 
   const r = $derived(app.result);
+
+  // Checked once at start; offline or no newer version: nothing shown.
+  let update = $state<Update | null>(null);
+  let updating = $state(false);
+  onMount(() => {
+    backend.update().then((u) => (update = u), () => {});
+  });
+  async function install() {
+    if (!update) return;
+    updating = true;
+    try {
+      await update.install();
+    } catch (e) {
+      updating = false;
+      app.say(t.errUpdate(String(e)), true);
+    }
+  }
   const stageText = $derived(app.stage ? ((t as unknown as Record<string, string>)[`stage_${app.stage}`] ?? "") : "");
 </script>
 
@@ -23,6 +42,12 @@
     <span class="stage">
       {#if app.preview}<em>{t.previewBadge}</em>{/if}
       {stageText}
+    </span>
+  {/if}
+  {#if update}
+    <span class="update">
+      {t.updateAvailable(update.version)}
+      <button class="btn" disabled={updating} onclick={install}>{updating ? t.updating : t.updateInstall}</button>
     </span>
   {/if}
 </footer>
@@ -55,6 +80,17 @@
     display: flex;
     gap: 8px;
     align-items: center;
+  }
+  .update {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    color: var(--text);
+  }
+  .update .btn {
+    height: 22px;
+    padding: 0 8px;
+    font-size: 12px;
   }
   em {
     font-style: normal;

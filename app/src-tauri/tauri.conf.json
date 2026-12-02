@@ -37,8 +37,18 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "createUpdaterArtifacts": true,
     "macOS": {
       "signingIdentity": "-"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVFMDQ0MEQ3OEQwMUVCMzkKUldRNTZ3R04xMEFFWGtlL1NTdkdFZmo0YzBwNllDZi8yRmhCdThOMEorUjRqd25oWG8yVUo5aDkK",
+      "endpoints": ["https://github.com/neotoxicfr/vectorr/releases/latest/download/latest.json"],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

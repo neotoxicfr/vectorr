@@ -181,4 +181,7 @@ export const webBackend: Backend = {
       window.removeEventListener("drop", drop);
     };
   },
+
+  // The server is updated by its administrator (a new image).
+  update: async () => null,
 };

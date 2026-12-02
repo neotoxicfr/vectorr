@@ -20,6 +20,7 @@ allow = [
     "Unlicense",
     "CC0-1.0",
     "BSL-1.0",
+    "ISC",
 ]
 # MPL-2.0 (file-level copyleft, fine for an unmodified dependency) only where Tauri pulls it in.
 exceptions = [
@@ -28,6 +29,8 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "dtoa-short" },
     { allow = ["MPL-2.0"], crate = "option-ext" },
     { allow = ["MPL-2.0"], crate = "selectors" },
+    # Mozilla root certificates (data licence), for the HTTPS of the updater.
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
 ]
 
 [bans]

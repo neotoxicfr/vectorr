@@ -110,11 +110,25 @@ fn copy_svg(app: AppHandle, engine: State<'_, Engine>) -> Result<(), String> {
     clipboard::copy_svg(&app, &engine.svg_text()?)
 }
 
+/// Whether this copy can update itself: installed by the Windows installers, a macOS app or
+/// an AppImage. The portable executable and the Linux packages are updated by hand (or by
+/// the package manager).
+#[tauri::command]
+fn can_update() -> bool {
+    use tauri::utils::config::BundleType;
+    matches!(
+        tauri::utils::platform::bundle_type(),
+        Some(BundleType::Nsis | BundleType::Msi | BundleType::App | BundleType::AppImage)
+    ) && !cfg!(debug_assertions)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(Engine::default())
         .invoke_handler(tauri::generate_handler![
             open_path,
@@ -124,7 +138,8 @@ pub fn run() {
             vectorize,
             cancel,
             save,
-            copy_svg
+            copy_svg,
+            can_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vectorr");

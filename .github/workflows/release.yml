@@ -1,6 +1,8 @@
 # Desktop installers on version tags: a draft release is created for the tag, every platform
-# adds its installers to it. The notes are written by hand and the draft published afterwards
-# (gh release edit vX.Y.Z --notes-file … --draft=false). Installers are not code-signed.
+# adds its installers to it (plus a portable Windows executable), then latest.json tells the
+# installed apps about the new version. The notes are written by hand and the draft published
+# afterwards (gh release edit vX.Y.Z --notes-file … --draft=false). Installers are not
+# code-signed; updates are signed with the updater key (secret TAURI_SIGNING_PRIVATE_KEY).
 name: release
 
 on:
@@ -45,6 +47,9 @@ jobs:
         include:
           - os: windows-latest
             args: ""
+          - os: windows-latest
+            args: --no-bundle
+            portable: true
           - os: macos-latest
             args: --target universal-apple-darwin
           - os: ubuntu-24.04
@@ -86,7 +91,51 @@ jobs:
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           projectPath: app
           releaseId: ${{ needs.draft.outputs.id }}
           args: ${{ matrix.args }}
+          # Written once by the last job: parallel jobs would overwrite each other's entries.
+          uploadUpdaterJson: false
+          uploadPlainBinary: ${{ matrix.portable == true }}
+          releaseAssetNamePattern: ${{ matrix.portable && '[name]_[version]_x64_portable[ext]' || '' }}
+
+  updater:
+    needs: [draft, installers]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: latest.json from the signatures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          mkdir sig && cd sig
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.sig'
+          ls
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          platforms='{}'
+          # add KEY... -- GLOB : one entry per key for the single file matching GLOB.
+          add() {
+            keys=""
+            while [ "$1" != "--" ]; do keys="$keys $1"; shift; done
+            set -- $2
+            [ -f "$1" ] || { echo "no file for$keys" >&2; exit 1; }
+            for k in $keys; do
+              platforms=$(jq --arg k "$k" --rawfile s "$1" --arg u "$base/${1%.sig}" \
+                '.[$k] = {signature: $s, url: $u}' <<<"$platforms")
+            done
+          }
+          add windows-x86_64 windows-x86_64-nsis -- '*-setup.exe.sig'
+          add windows-x86_64-msi -- '*.msi.sig'
+          add darwin-aarch64 darwin-x86_64 darwin-aarch64-app darwin-x86_64-app -- '*.app.tar.gz.sig'
+          add linux-x86_64 linux-x86_64-appimage -- '*amd64.AppImage.sig'
+          add linux-aarch64 linux-aarch64-appimage -- '*aarch64.AppImage.sig'
+          jq -n --arg v "${TAG#v}" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson p "$platforms" \
+            '{version: $v, notes: "", pub_date: $d, platforms: $p}' > latest.json
+          cat latest.json
+          gh release upload "$TAG" latest.json --repo "$GITHUB_REPOSITORY" --clobber

@@ -14,8 +14,9 @@ Free and open source · Rust engine · MIT or Apache-2.0
 
 </div>
 
-> **Status: early development.** The engine and both interfaces work and are measured; the first
-> release with installers is being prepared. Until then, build from source (below).
+> **Status: early version.** Installers for Windows, macOS and Linux are on the
+> [releases page](https://github.com/neotoxicfr/vectorr/releases); they are not code-signed yet
+> (the release notes say how to open them).
 
 ## Why Vectorr
 
@@ -52,8 +53,8 @@ pixel art, their JPEG versions, and 6 public-domain photos), each result rasteri
 
 | | Fidelity (SSIM, higher is better) | Colour error (ΔE, lower is better) | Path nodes | Total time |
 |---|---:|---:|---:|---:|
-| **Vectorr** | **0.943** | **0.98** | **402 k** | **4.4 s** |
-| vtracer (default settings) | 0.920 | 3.43 | 1 098 k | 11.9 s |
+| **Vectorr** | **0.943** | **0.95** | **401 k** | **4.3 s** |
+| vtracer (default settings) | 0.920 | 3.43 | 1 098 k | 11.3 s |
 
 Run it yourself with `cargo run --release --example bench` (see [Measuring](#measuring)).
 

@@ -77,4 +77,9 @@ export const mockBackend: Backend = {
     return () => (ev = null);
   },
   onDrop: async () => () => {},
+  // `?update` in the address shows the update notice while working on the interface.
+  update: async () =>
+    location.search.includes("update")
+      ? { version: "9.9.9", install: () => new Promise((r) => setTimeout(r, 1500)) }
+      : null,
 };

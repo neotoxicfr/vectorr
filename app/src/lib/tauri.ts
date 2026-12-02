@@ -3,6 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readImage } from "@tauri-apps/plugin-clipboard-manager";
+import { check } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 import type { Backend, ImageInfo, Result, Fidelity } from "./backend";
 import { EXT, INPUT_EXT } from "./backend";
 
@@ -72,5 +74,18 @@ export const tauriBackend: Backend = {
         if (path) opened(openPath(path));
       }
     });
+  },
+
+  async update() {
+    if (!(await invoke<boolean>("can_update"))) return null;
+    const u = await check();
+    if (!u) return null;
+    return {
+      version: u.version,
+      async install() {
+        await u.downloadAndInstall();
+        await relaunch(); // Windows installers close the app themselves before this
+      },
+    };
   },
 };

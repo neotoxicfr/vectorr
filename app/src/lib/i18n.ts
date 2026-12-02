@@ -125,6 +125,10 @@ const fr = {
   errSave: (m: string) => `L'enregistrement a échoué : ${m}`,
   errPasteEmpty: "Le presse-papiers ne contient pas d'image.",
   close: "Fermer",
+  updateAvailable: (v: string) => `Version ${v} disponible`,
+  updateInstall: "Mettre à jour",
+  updating: "Mise à jour…",
+  errUpdate: (m: string) => `La mise à jour a échoué : ${m}`,
 };
 
 type Messages = typeof fr;
@@ -254,6 +258,10 @@ const en: Messages = {
   errSave: (m: string) => `Saving failed: ${m}`,
   errPasteEmpty: "The clipboard holds no image.",
   close: "Close",
+  updateAvailable: (v: string) => `Version ${v} available`,
+  updateInstall: "Update",
+  updating: "Updating…",
+  errUpdate: (m: string) => `Updating failed: ${m}`,
 };
 
 export const lang: "fr" | "en" = navigator.language.toLowerCase().startsWith("fr") ? "fr" : "en";
