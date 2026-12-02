@@ -15,9 +15,11 @@
 <header class="top">
   <div class="brand">
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-      <path d="M4 18C8 4 16 4 20 18" fill="none" stroke="var(--acc)" stroke-width="2.4" stroke-linecap="round" />
-      <circle cx="4" cy="18" r="2.4" fill="currentColor" />
-      <circle cx="20" cy="18" r="2.4" fill="currentColor" />
+      <path d="M3.5 19.5C3.5 11 7 6 12 6S20.5 11 20.5 19.5" fill="none" stroke="var(--acc)" stroke-width="2.3" stroke-linecap="round" />
+      <path d="M5.5 6H18.5" stroke="currentColor" stroke-width="1" opacity="0.55" />
+      <rect x="10.2" y="4.2" width="3.6" height="3.6" fill="currentColor" />
+      <rect x="1.9" y="17.9" width="3.2" height="3.2" fill="currentColor" />
+      <rect x="18.9" y="17.9" width="3.2" height="3.2" fill="currentColor" />
     </svg>
     <span>Vectorr</span>
   </div>

@@ -1,49 +1,81 @@
 <div align="center">
 
+<img src="docs/assets/logo.svg" width="112" alt="Vectorr logo">
+
 # Vectorr
 
-**Turn bitmaps into clean vector art: logos, illustrations, photos, pixel art and line drawings.**
+**Turn bitmaps into clean vector art, with a live preview.**<br>
+Logos, illustrations, photos, pixel art and line drawings.
 
-Native desktop app for Windows, macOS and Linux · Rust engine · MIT or Apache-2.0
+Desktop app for Windows, macOS and Linux · self-hosted web version (Docker, amd64 and arm64)<br>
+Free and open source · Rust engine · MIT or Apache-2.0
+
+<img src="docs/assets/screenshot.png" alt="Vectorr comparing an illustration with its vector version" width="900">
 
 </div>
 
-> Status: early development. The engine works and is measured; the desktop app is being built.
+> **Status: early development.** The engine and both interfaces work and are measured; the first
+> release with installers is being prepared. Until then, build from source (below).
 
-## What it does
+## Why Vectorr
 
-Drop an image, get vectors. Vectorr finds the colours, splits the image into regions and traces
-every boundary once, so neighbouring shapes share the exact same curve and never leave gaps.
+- **Live preview.** Drop an image and the result is already there. Every setting re-traces in
+  place; a divider compares original and vector side by side, and hovering a colour isolates it.
+- **Faithful shapes, few nodes.** Neighbouring shapes share the exact same boundary, so there are
+  never gaps between them. Edges are placed inside the pixel by reading anti-aliasing, corners stay
+  sharp and curves use the fewest Bézier segments the tolerance allows.
+- **Real gradients.** Linear and radial gradients are detected and written as gradients, not as a
+  staircase of flat bands.
+- **True geometry.** Circles, ellipses, rectangles and rounded rectangles are recognised and
+  written as such (SVG `<circle>`, DXF `CIRCLE`, G-code arcs), even when partly hidden behind
+  another shape. An optional cleanup straightens near-horizontal lines and aligns parallels.
+- **One engine per kind of image**, chosen automatically or by hand: flat art, photos, pixel art
+  (sprites scaled up smoothly, or kept pixel-exact) and line art (centre lines instead of outlines).
+- **Ready for cutting and engraving.** Shapes can be stacked (fewer nodes) or cut out so none
+  overlaps (vinyl cutters), with exports for plotters, CNC and lasers.
 
-- **Sub-pixel accuracy**: anti-aliased edges are read as blends of two colours, which places
-  each boundary inside the pixel instead of on the pixel grid.
-- **Thin lines survive**: strokes thinner than a pixel are recognised and kept at their real width.
-- **Sharp where it should be, smooth elsewhere**: corners are detected and snapped, curves are
-  fitted with the fewest cubic Béziers within a tolerance.
-- **Few nodes**: on the bundled test corpus Vectorr is more faithful than the tools it is
-  compared with while using fewer path nodes (see *Measuring* below).
+## Formats
 
-Planned for the first release: gradient detection, refinement by optimisation against the source
-image, dedicated pixel-art and centre-line modes, a live-preview desktop app, and more formats
-(input: PNG, JPEG, WebP, GIF, BMP, TIFF, AVIF, HEIC, JPEG XL, PSD, PDF; output: SVG, PDF, AI,
-EPS, DXF, EMF, HPGL, G-code and bitmaps).
+| | |
+|---|---|
+| **Open** | PNG, JPEG, WebP, GIF, BMP, TIFF, AVIF, HEIC, JPEG XL, PSD (flattened image), PDF (first page); paste from the clipboard |
+| **Drawing programs** | SVG, compact SVG (web), PDF, Illustrator (AI), EPS, EMF (Office); Copy SVG puts the result on the clipboard both as text and as an SVG image |
+| **Cutting and engraving** | DXF (one layer per colour, or lines only), HPGL / PLT, G-code (laser) |
+| **Images** | PNG, JPEG, WebP, TIFF, BMP, at ×1 to ×8 |
+
+Any format can also be split into one file per colour.
+
+## Quality
+
+On the bundled corpus (31 images: synthetic logos, icons, gradients, text, line drawings and
+pixel art, their JPEG versions, and 6 public-domain photos), each result rasterised the same way:
+
+| | Fidelity (SSIM, higher is better) | Colour error (ΔE, lower is better) | Path nodes | Total time |
+|---|---:|---:|---:|---:|
+| **Vectorr** | **0.943** | **0.98** | **402 k** | **4.4 s** |
+| vtracer (default settings) | 0.920 | 3.43 | 1 098 k | 11.9 s |
+
+Run it yourself with `cargo run --release --example bench` (see [Measuring](#measuring)).
 
 ## Getting started
 
-Requirements: Rust 1.94 or later.
+### Desktop app, from source
+
+Requirements: [Rust](https://rustup.rs) 1.94 or later, [Node.js](https://nodejs.org) 22 or later,
+and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) of your system.
 
 ```sh
 git clone https://github.com/neotoxicfr/vectorr
-cd vectorr
-cargo run --release --example convert -- input.png output.svg
+cd vectorr/app
+npm install
+npm run tauri dev      # or: npm run tauri build, for an installer
 ```
 
-`convert` prints the colour and node counts, the time taken and the fidelity of the result
-(SSIM, PSNR, ΔE), and writes a side-by-side preview next to the SVG.
+The interface follows the system language (English or French) and theme (light or dark).
 
 ### Self-hosted web version (Docker)
 
-The same interface in a browser, for amd64 and arm64:
+The same interface in a browser:
 
 ```sh
 docker build -t vectorr .
@@ -68,18 +100,35 @@ taking the whole machine. The session id is part of the API URLs, so it shows in
 Without Docker: `npm run build:web` in `app/`, then
 `VECTORR_WEB=app/dist-web cargo run --release -p vectorr-server`.
 
+### Command line, for testing
+
+```sh
+cargo run --release --example convert -- input.png output.svg
+```
+
+prints the colour and node counts, the time taken and the fidelity of the result (SSIM, PSNR,
+ΔE), and writes a side-by-side preview next to the SVG.
+
 ## How it works
 
 | Stage | Module | Method |
 |---|---|---|
-| Colours | `palette` | OKLab, divisive clustering on "pure" pixels, blend colours rejected |
+| Image type | `classify` | flat art, photo, pixel art or line art, from colour statistics |
+| Colours | `palette` | OKLab, divisive clustering on "pure" pixels, flat-colour peaks, blend colours rejected |
 | Labels | `segment` | blended-pixel detection, contrast-aware Potts smoothing, thin-line rescue, small-region merging |
+| Gradients | `gradient` | regions merged while a linear or radial ramp explains them, stops fitted along the ramp |
 | Boundaries | `topo` | planar graph on the pixel-corner lattice, each curve shared by its two regions |
-| Curves | `fit` | sub-pixel samples, corner snapping, Taubin smoothing, cubic fitting (kurbo) |
+| Curves | `fit` | sub-pixel samples, corner snapping, Taubin smoothing, cubic fitting, circles and rectangles |
+| Hidden shapes | `complete` | shapes continued under the ones on top of them, figures minus figures |
 | Refinement | `refine` | control points moved onto the raw edge samples (damped Gauss–Newton) |
-| Output | `export`, `render` | SVG writer, tiny-skia renderer |
+| Cleanup | `snap` | optional: straight lines, parallels, concentric circles, equal radii |
+| Pixel art | `pixelart` | similarity graph and spline smoothing after Kopf & Lischinski, or pixel-exact outlines |
+| Line art | `centerline` | skeleton of the strokes, fitted as constant-width centre lines |
+| Output | `export`, `render` | writers for every format, tiny-skia renderer |
 
-The engine (`crates/core`) has no user-interface code and can be used as a library.
+The engine (`crates/core`) has no user-interface code and can be used as a library; the desktop
+app (`app/`, Tauri and Svelte) and the web server (`crates/server`) share the same interface and
+the same service layer (`crates/service`).
 
 ## Measuring
 
@@ -87,9 +136,9 @@ The engine (`crates/core`) has no user-interface code and can be used as a libra
 cargo run --release --example bench
 ```
 
-renders the SVG files of `corpus/gen` as ground truth, adds a JPEG variant of each, vectorises
-everything with Vectorr and with the reference tools available, rasterises every result the
-same way and prints fidelity, node count, size and time.
+renders the SVG files of `corpus/gen` as ground truth, adds a JPEG variant of each and the
+photos of `corpus/real`, vectorises everything with Vectorr and with the reference tools
+available, rasterises every result the same way and prints fidelity, node count, size and time.
 
 ## Contributing
 
