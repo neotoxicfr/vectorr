@@ -18,6 +18,7 @@ use crate::doc::{Paint, Stop};
 use crate::palette::Feat;
 use crate::segment::{NO_PARTNER, Seg};
 use kurbo::Point;
+use rayon::prelude::*;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -318,20 +319,18 @@ pub fn merge(f: &[Feat], seg: &Seg, o: &GradOpts) -> Merged {
             pix[g as usize].push(i as u32);
         }
     }
+    // Each group's paint is independent: fitted in parallel (most of the time on photos).
+    let jobs: Vec<(usize, usize)> = (0..nreg as u32)
+        .filter(|&r| find(r) == r && needs[id[r as usize] as usize])
+        .map(|r| (id[r as usize] as usize, r as usize))
+        .collect();
+    let fitted: Vec<(usize, Paint)> = jobs
+        .par_iter()
+        .map(|&(gi, r)| (gi, fit_paint(f, w, &pix[gi], &mom[r], scale, o.tol as f64)))
+        .collect();
     let mut paint = vec![None; n];
-    for r in 0..nreg as u32 {
-        let g = find(r);
-        if g == r && needs[id[r as usize] as usize] {
-            let gi = id[r as usize] as usize;
-            paint[gi] = Some(fit_paint(
-                f,
-                w,
-                &pix[gi],
-                &mom[r as usize],
-                scale,
-                o.tol as f64,
-            ));
-        }
+    for (gi, p) in fitted {
+        paint[gi] = Some(p);
     }
     // Second pass: neighbouring ramps that share their geometry are one ramp with several stops,
     // cut in two because the merge model (plane or quadric) cannot follow a change of slope.
