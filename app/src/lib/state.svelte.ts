@@ -9,6 +9,7 @@ export const DEFAULTS: Settings = {
   colors: { kind: "auto" },
   smoothness: 0.5,
   corners: 0.5,
+  geometric: false,
   gradients: true,
   refine: "fast",
   removeBackground: false,

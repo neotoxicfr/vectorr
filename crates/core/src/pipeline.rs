@@ -62,6 +62,9 @@ pub struct Settings {
     pub smoothness: f32,
     /// 0 = rounded, 1 = many sharp corners.
     pub corners: f32,
+    /// Straightens nearly horizontal, vertical, parallel or perpendicular lines and evens
+    /// out nearly concentric or equal circles (see [`crate::snap`]).
+    pub geometric: bool,
     pub gradients: bool,
     pub refine: Refine,
     pub background: Background,
@@ -78,6 +81,7 @@ impl Default for Settings {
             colors: Colors::Auto,
             smoothness: 0.5,
             corners: 0.5,
+            geometric: false,
             gradients: true,
             refine: Refine::Fast,
             background: Background::Keep,
@@ -153,7 +157,7 @@ struct Segmented {
 }
 
 struct Fitted {
-    key: (u32, u32),
+    key: (u32, u32, bool),
     curves: crate::fit::Fitted,
 }
 
@@ -314,7 +318,7 @@ impl Session {
         }
         let g = self.segmented.as_ref().expect("segmented");
 
-        let fit_key = (s.smoothness.to_bits(), s.corners.to_bits());
+        let fit_key = (s.smoothness.to_bits(), s.corners.to_bits(), s.geometric);
         if self.fitted.as_ref().is_none_or(|f| f.key != fit_key) {
             c.step(Stage::Fit)?;
             let o = FitOpts {
@@ -322,7 +326,10 @@ impl Session {
                 corner_angle: lerp(120.0, 35.0, s.corners).to_radians() as f64,
                 smooth: lerp(0.25, 2.5, s.smoothness) as f64,
             };
-            let curves = fit_all(&g.topo, &g.seg, &o);
+            let mut curves = fit_all(&g.topo, &g.seg, &o);
+            if s.geometric {
+                crate::snap::snap(&mut curves, w, h, &g.topo.regions, o.tol);
+            }
             self.fitted = Some(Fitted {
                 key: fit_key,
                 curves,

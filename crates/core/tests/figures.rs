@@ -9,15 +9,21 @@ type Figure<'a> = (&'a dyn Fn(f64, f64) -> bool, [u8; 3]);
 /// Renders figures in order, later ones on top, with 4×4 supersampled anti-aliasing, on a
 /// white background.
 fn render(w: u32, h: u32, figs: &[Figure]) -> Raster {
+    render_ss(w, h, figs, 4)
+}
+
+/// [`render`] with `ss`×`ss` samples per pixel (finer coverage for nearly straight edges,
+/// which 4×4 quantises to quarter pixels).
+fn render_ss(w: u32, h: u32, figs: &[Figure], ss: u32) -> Raster {
     let mut px = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         for x in 0..w {
             let mut acc = [0.0f64; 3];
-            for sy in 0..4 {
-                for sx in 0..4 {
+            for sy in 0..ss {
+                for sx in 0..ss {
                     let (fx, fy) = (
-                        x as f64 + (sx as f64 + 0.5) / 4.0,
-                        y as f64 + (sy as f64 + 0.5) / 4.0,
+                        x as f64 + (sx as f64 + 0.5) / ss as f64,
+                        y as f64 + (sy as f64 + 0.5) / ss as f64,
                     );
                     let mut c = [255u8; 3];
                     for (inside, col) in figs {
@@ -26,7 +32,7 @@ fn render(w: u32, h: u32, figs: &[Figure]) -> Raster {
                         }
                     }
                     for k in 0..3 {
-                        acc[k] += c[k] as f64 / 16.0;
+                        acc[k] += c[k] as f64 / (ss * ss) as f64;
                     }
                 }
             }
@@ -150,4 +156,44 @@ fn wave_of_constant_width_is_one_stroke() {
         .expect("wave recognised as a stroke");
     assert!((st.width - 4.0).abs() < 0.3, "{}", st.width);
     assert_eq!(doc.shapes.len(), 2, "background and the stroke only");
+}
+
+#[test]
+fn geometric_clean_up_squares_a_slightly_turned_figure() {
+    // An L turned by 1.2° about (100, 90).
+    let (s, c) = 1.2f64.to_radians().sin_cos();
+    let el = move |x: f64, y: f64| {
+        let (u, v) = (x - 100.0, y - 90.0);
+        let (x, y) = (100.0 + u * c + v * s, 90.0 - u * s + v * c);
+        let arm =
+            |x0: f64, x1: f64, y0: f64, y1: f64| (x0..x1).contains(&x) && (y0..y1).contains(&y);
+        arm(50.0, 80.0, 30.0, 150.0) || arm(50.0, 150.0, 120.0, 150.0)
+    };
+    let settings = Settings {
+        geometric: true,
+        ..Settings::default()
+    };
+    let doc = Session::new(render_ss(200, 180, &[(&el, [40, 60, 140])], 16))
+        .run(&settings, &Control::default())
+        .expect("vectorised");
+    let shape = doc
+        .shapes
+        .iter()
+        .find(|s| s.key_color().is_some_and(|k| k[2] > 100 && k[0] < 100))
+        .expect("the L");
+    let mut long = 0;
+    for seg in shape.path.segments() {
+        if let kurbo::PathSeg::Line(l) = seg {
+            let d = l.p1 - l.p0;
+            if d.hypot() > 20.0 {
+                long += 1;
+                assert!(
+                    d.x.abs() < 1e-6 || d.y.abs() < 1e-6,
+                    "{l:?} {:?}",
+                    shape.path
+                );
+            }
+        }
+    }
+    assert_eq!(long, 6, "{:?}", shape.path);
 }

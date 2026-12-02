@@ -19,6 +19,7 @@ pub mod pixelart;
 pub mod raster;
 pub mod render;
 pub mod segment;
+pub mod snap;
 pub mod topo;
 
 pub use decode::decode;

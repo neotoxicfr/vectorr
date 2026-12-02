@@ -4,7 +4,7 @@
 //! adds `corpus/real/*` images as they are, then vectorises each input with Vectorr,
 //! vtracer (default config) and, when built, the old Vectorr (`../app`). Every result is
 //! an SVG rasterised by resvg and compared with the input (SSIM, ΔE), so all tools are
-//! measured the same way. Writes `.tmp/bench/` (inputs, outputs) and prints a Markdown table.
+//! measured the same way. `BENCH_GEOMETRIC=1` turns on the geometric clean-up. Writes `.tmp/bench/` (inputs, outputs) and prints a Markdown table.
 
 use image::{ImageFormat, RgbaImage};
 use resvg::{tiny_skia, usvg};
@@ -144,8 +144,12 @@ fn main() {
 
         // Vectorr
         let t = Instant::now();
+        let settings = Settings {
+            geometric: std::env::var_os("BENCH_GEOMETRIC").is_some(),
+            ..Settings::default()
+        };
         let doc = Session::new(src.clone())
-            .run(&Settings::default(), &Control::default())
+            .run(&settings, &Control::default())
             .unwrap();
         let text = svg::write(&doc, true);
         let ms = t.elapsed().as_secs_f64() * 1000.0;

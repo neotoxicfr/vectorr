@@ -16,9 +16,10 @@ fn main() {
     s.detail = arg(3, 0.5);
     s.smoothness = arg(4, 0.5);
     s.corners = arg(5, 0.5);
-    if a.get(6).is_some_and(|v| v == "cut") {
+    if a.iter().skip(6).any(|v| v == "cut") {
         s.stacking = vectorr_core::Stacking::Cutouts;
     }
+    s.geometric = a.iter().skip(6).any(|v| v == "geo");
     let mut sess = Session::new(src.clone());
     let t0 = std::time::Instant::now();
     let ctl = Control {

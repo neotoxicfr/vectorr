@@ -10,6 +10,7 @@ export interface Settings {
   colors: ColorsSetting;
   smoothness: number;
   corners: number;
+  geometric: boolean;
   gradients: boolean;
   refine: "off" | "fast" | "best";
   removeBackground: boolean;
