@@ -7,10 +7,11 @@
 
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+pub use vectorr_core::Limits;
 use vectorr_core::{
     Background, Colors, Control, Mode, Raster, Refine, Session, Settings, Stacking, Stage,
-    VectorDoc, decode,
+    VectorDoc, decode_with,
     export::{ExportOptions, Format, GcodeOptions, export, export_split, svg},
     fidelity,
 };
@@ -27,14 +28,62 @@ struct Loaded {
 }
 
 /// One image and its latest result.
+/// Heavy jobs (decoding, vectorising, exporting) running at once across every engine:
+/// `(running, limit)`, limit 0 = no limit. A server bounds its memory with [`set_max_jobs`].
+static JOBS: (Mutex<(usize, usize)>, Condvar) = (Mutex::new((0, 0)), Condvar::new());
+
+/// At most `n` heavy jobs at once in this process (0 = no limit); the others wait their turn.
+pub fn set_max_jobs(n: usize) {
+    lock(&JOBS.0).1 = n;
+    JOBS.1.notify_all();
+}
+
+/// Locks, also after a panic in another holder: the engine's state stays usable (a session's
+/// caches are only replaced once a stage is complete).
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Runs the engine, turning a panic (a bug) into an error the interface reports.
+fn run(sess: &Mutex<Session>, s: &Settings, c: &Control) -> Result<VectorDoc, vectorr_core::Error> {
+    let mut g = lock(sess);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.run(s, c))).unwrap_or_else(|p| {
+        let msg = p
+            .downcast_ref::<&str>()
+            .map(|m| m.to_string())
+            .or_else(|| p.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        Err(vectorr_core::Error::Internal(msg))
+    })
+}
+
+/// A running heavy job; its place is freed when dropped.
+struct Slot;
+
+fn slot() -> Slot {
+    let mut g = lock(&JOBS.0);
+    while g.1 > 0 && g.0 >= g.1 {
+        g = JOBS.1.wait(g).expect("jobs");
+    }
+    g.0 += 1;
+    Slot
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        lock(&JOBS.0).0 -= 1;
+        JOBS.1.notify_one();
+    }
+}
+
 #[derive(Default)]
 pub struct Engine {
     img: Mutex<Option<Loaded>>,
     job: AtomicU64,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
     last: Arc<Mutex<Option<VectorDoc>>>,
-    /// Largest image accepted, in pixels (0: what the decoder accepts).
-    max_pixels: u64,
+    /// What the decoder accepts (largest image, PDF or not).
+    limits: Limits,
 }
 
 #[derive(Deserialize, Debug)]
@@ -91,7 +140,8 @@ impl SettingsDto {
                 ColorsDto::Auto => Colors::Auto,
                 ColorsDto::Max { n } => Colors::Max((*n).clamp(1, 256)),
                 ColorsDto::Fixed { list } => {
-                    Colors::Fixed(list.iter().filter_map(|h| parse_hex(h)).collect())
+                    // Bounded like the automatic palette: segmentation is linear in its size.
+                    Colors::Fixed(list.iter().filter_map(|h| parse_hex(h)).take(256).collect())
                 }
             },
             smoothness: self.smoothness.clamp(0.0, 1.0),
@@ -311,10 +361,10 @@ fn split_name(name: &str) -> (String, Option<String>) {
 }
 
 impl Engine {
-    /// An engine that refuses images of more than `max_pixels` pixels.
-    pub fn with_max_pixels(max_pixels: u64) -> Self {
+    /// An engine that decodes within `limits`, checked from the file header.
+    pub fn with_limits(limits: Limits) -> Self {
         Self {
-            max_pixels,
+            limits,
             ..Self::default()
         }
     }
@@ -330,19 +380,20 @@ impl Engine {
             .then(|| Arc::new(Mutex::new(Session::new(src.fit_within(PREVIEW_SIDE)))));
         let png = Arc::new(encode_png(&src));
         self.cancel();
-        *self.img.lock().expect("engine") = Some(Loaded {
+        *lock(&self.img) = Some(Loaded {
             png,
             full: Arc::new(Mutex::new(Session::new(src))),
             preview,
         });
-        *self.last.lock().expect("engine") = None;
+        *lock(&self.last) = None;
         info
     }
 
     /// Opens an encoded image; `name` is its file name (the extension helps the decoder).
     pub fn open(&self, name: &str, bytes: &[u8]) -> Result<ImageInfo, String> {
         let (stem, ext) = split_name(name);
-        let src = decode(bytes, ext.as_deref()).map_err(|e| e.to_string())?;
+        let _slot = slot();
+        let src = decode_with(bytes, ext.as_deref(), self.limits).map_err(|e| e.to_string())?;
         self.check_size(src.w, src.h)?;
         Ok(self.load(stem, src))
     }
@@ -358,11 +409,12 @@ impl Engine {
 
     fn check_size(&self, w: u32, h: u32) -> Result<(), String> {
         let n = w as u64 * h as u64;
-        if self.max_pixels > 0 && n > self.max_pixels {
+        let max = self.limits.max_pixels;
+        if max > 0 && n > max {
             return Err(format!(
                 "image too large: {:.1} Mpx (limit {:.1} Mpx)",
                 n as f64 / 1e6,
-                self.max_pixels as f64 / 1e6
+                max as f64 / 1e6
             ));
         }
         Ok(())
@@ -388,19 +440,23 @@ impl Engine {
         emit: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<u64, String> {
         let (full, preview) = {
-            let guard = self.img.lock().expect("engine");
+            let guard = lock(&self.img);
             let img = guard.as_ref().ok_or("no image")?;
             (img.full.clone(), img.preview.clone())
         };
         let job = self.job.fetch_add(1, Ordering::SeqCst) + 1;
         let cancel = Arc::new(AtomicBool::new(false));
-        if let Some(prev) = self.cancel.lock().expect("engine").replace(cancel.clone()) {
+        if let Some(prev) = lock(&self.cancel).replace(cancel.clone()) {
             prev.store(true, Ordering::Relaxed);
         }
         let last = self.last.clone();
         let s = settings.to_core();
         let emit = Arc::new(emit);
         std::thread::spawn(move || {
+            let _slot = slot();
+            if cancel.load(Ordering::Relaxed) {
+                return; // replaced while waiting for its turn
+            }
             let ctl = |preview: bool| {
                 let emit = emit.clone();
                 Control {
@@ -421,26 +477,25 @@ impl Engine {
                 }))
             };
             if let Some(p) = preview {
-                let r = p.lock().expect("session").run(&s, &ctl(true));
+                let r = run(&p, &s, &ctl(true));
                 match r {
                     Ok(doc) => emit(Event::Result(result_evt(job, true, &doc))),
                     Err(vectorr_core::Error::Cancelled) => return,
                     Err(e) => return fail(e),
                 }
             }
-            let mut session = full.lock().expect("session");
-            match session.run(&s, &ctl(false)) {
+            match run(&full, &s, &ctl(false)) {
                 Ok(doc) => {
                     emit(Event::Result(result_evt(job, false, &doc)));
                     if !cancel.load(Ordering::Relaxed) {
-                        let f = fidelity(session.source(), &doc);
+                        let f = fidelity(lock(&full).source(), &doc);
                         emit(Event::Fidelity(FidelityEvt {
                             job,
                             ssim: f.ssim,
                             delta_e: f.delta_e,
                         }));
                     }
-                    *last.lock().expect("engine") = Some(doc);
+                    *lock(&last) = Some(doc);
                 }
                 Err(vectorr_core::Error::Cancelled) => {}
                 Err(e) => fail(e),
@@ -450,7 +505,7 @@ impl Engine {
     }
 
     pub fn cancel(&self) {
-        if let Some(c) = self.cancel.lock().expect("engine").as_ref() {
+        if let Some(c) = lock(&self.cancel).as_ref() {
             c.store(true, Ordering::Relaxed);
         }
     }
@@ -458,7 +513,8 @@ impl Engine {
     /// The last full result exported: `(file name, bytes)` for each file, named after `stem`
     /// (`<stem>.<ext>`, or `<stem>-<colour>.<ext>` per colour when splitting).
     pub fn export(&self, opts: &ExportDto, stem: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
-        let guard = self.last.lock().expect("engine");
+        let _slot = slot();
+        let guard = lock(&self.last);
         let doc = guard.as_ref().ok_or("nothing to save yet")?;
         let f = format_of(&opts.format).ok_or("unknown format")?;
         let o = ExportOptions {
@@ -491,7 +547,7 @@ impl Engine {
 
     /// Readable SVG of the last full result, for the clipboard.
     pub fn svg_text(&self) -> Result<String, String> {
-        let guard = self.last.lock().expect("engine");
+        let guard = lock(&self.last);
         Ok(svg::write(
             guard.as_ref().ok_or("nothing to copy yet")?,
             false,
@@ -564,7 +620,10 @@ mod tests {
         assert!(e.vectorize(&settings(), |_| {}).is_err());
         assert!(e.open("x.png", b"not an image").is_err());
         assert!(e.open_rgba(2, 2, &[0; 3]).is_err());
-        let small = Engine::with_max_pixels(100);
+        let small = Engine::with_limits(vectorr_core::Limits {
+            max_pixels: 100,
+            pdf: true,
+        });
         assert!(small.open("big.png", &png(20, 10)).is_err());
         assert!(small.open("ok.png", &png(10, 10)).is_ok());
     }

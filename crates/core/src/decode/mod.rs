@@ -9,7 +9,7 @@ mod pdf;
 use crate::Error;
 use crate::color::srgb_to_linear_f;
 use crate::raster::Raster;
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
+use image::{DynamicImage, ImageDecoder, ImageReader};
 use rayon::prelude::*;
 use std::io::Cursor;
 
@@ -20,15 +20,46 @@ pub(crate) const MAX_BYTES: u64 = 2 << 30;
 /// Bytes of one [`Raster`] pixel (`[f32; 4]`).
 pub(crate) const PIXEL_BYTES: u64 = 16;
 
-/// Refuses empty images, sides above [`MAX_SIDE`] and rasters of 2 GiB or more.
-pub(crate) fn check_size(w: u64, h: u64) -> Result<(), Error> {
+/// What a caller accepts, checked from the file header before any pixel is decoded.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Largest image in pixels; 0 = only the built-in limits.
+    pub max_pixels: u64,
+    /// PDF input. Its decoder has no cap on decompressed streams, so a hostile file can use
+    /// any amount of memory: a public server should leave it off.
+    pub pdf: bool,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_pixels: 0,
+            pdf: true,
+        }
+    }
+}
+
+/// Refuses empty images, sides above [`MAX_SIDE`], rasters of 2 GiB or more and images above
+/// the caller's `max` pixels (0 = no extra limit).
+pub(crate) fn check_size(w: u64, h: u64, max: u64) -> Result<(), Error> {
     if w == 0 || h == 0 {
         return Err(Error::Decode("image has no pixels".into()));
     }
     if w > MAX_SIDE || h > MAX_SIDE || w * h * PIXEL_BYTES >= MAX_BYTES {
         return Err(Error::Unsupported(format!("image too large ({w}x{h})")));
     }
+    if max > 0 && w * h > max {
+        return Err(Error::Unsupported(format!(
+            "image too large ({w}x{h}, limit {:.0} megapixels)",
+            max as f64 / 1e6
+        )));
+    }
     Ok(())
+}
+
+/// A float sample brought into 0..=1 (NaN gives 0): float files can hold anything.
+pub(crate) fn unit(v: f32) -> f32 {
+    if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }
 }
 
 /// Runs a third-party decoder, turning a panic on hostile input into [`Error::Decode`].
@@ -73,30 +104,37 @@ fn sniff(b: &[u8], hint: Option<&str>) -> Kind {
 
 /// Decodes an image file held in memory. `hint` is the file extension when known.
 pub fn decode(bytes: &[u8], hint: Option<&str>) -> Result<Raster, Error> {
+    decode_with(bytes, hint, Limits::default())
+}
+
+/// [`decode`] within the caller's [`Limits`], enforced before the pixels are allocated.
+pub fn decode_with(bytes: &[u8], hint: Option<&str>, l: Limits) -> Result<Raster, Error> {
+    let max = l.max_pixels;
     match sniff(bytes, hint) {
-        Kind::Jxl => guard(|| modern::jxl(bytes)),
-        Kind::Psd => guard(|| modern::psd(bytes)),
-        Kind::Heif => guard(|| modern::heif(bytes)),
-        Kind::Pdf => guard(|| pdf::first_page(bytes)),
-        Kind::Standard => guard(|| standard(bytes)),
+        Kind::Jxl => guard(|| modern::jxl(bytes, max)),
+        Kind::Psd => guard(|| modern::psd(bytes, max)),
+        Kind::Heif => guard(|| modern::heif(bytes, max)),
+        Kind::Pdf if !l.pdf => Err(Error::Unsupported("PDF input is disabled here".into())),
+        Kind::Pdf => guard(|| pdf::first_page(bytes, max)),
+        Kind::Standard => guard(|| standard(bytes, max)),
     }
 }
 
-fn standard(bytes: &[u8]) -> Result<Raster, Error> {
+fn standard(bytes: &[u8], max: u64) -> Result<Raster, Error> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| Error::Decode(e.to_string()))?;
     if reader.format().is_none() {
         return Err(Error::Unsupported("unknown image format".into()));
     }
-    let mut limits = Limits::default();
+    let mut limits = image::Limits::default();
     limits.max_alloc = Some(2 << 30);
     reader.limits(limits);
     let mut dec = reader
         .into_decoder()
         .map_err(|e| Error::Decode(e.to_string()))?;
     let (w, h) = dec.dimensions();
-    check_size(w as u64, h as u64)?;
+    check_size(w as u64, h as u64, max)?;
     let orientation = dec.orientation().ok();
     let mut img = DynamicImage::from_decoder(dec).map_err(|e| Error::Decode(e.to_string()))?;
     if let Some(o) = orientation {
@@ -120,10 +158,10 @@ pub fn from_dynamic(img: DynamicImage) -> Raster {
                 .par_chunks_exact(4)
                 .map(|p| {
                     [
-                        srgb_to_linear_f(p[0]),
-                        srgb_to_linear_f(p[1]),
-                        srgb_to_linear_f(p[2]),
-                        p[3],
+                        srgb_to_linear_f(unit(p[0])),
+                        srgb_to_linear_f(unit(p[1])),
+                        srgb_to_linear_f(unit(p[2])),
+                        unit(p[3]),
                     ]
                 })
                 .collect();

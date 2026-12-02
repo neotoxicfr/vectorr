@@ -25,7 +25,7 @@ pub mod snap;
 pub mod topo;
 pub mod tune;
 
-pub use decode::decode;
+pub use decode::{Limits, decode, decode_with};
 pub use doc::{Paint, Prim, Shape, Stats, Stop, Stroke, VectorDoc};
 pub use export::{ExportOptions, Format, export, export_split};
 pub use metrics::{Fidelity, fidelity};
@@ -43,4 +43,7 @@ pub enum Error {
     Export(String),
     #[error("cancelled")]
     Cancelled,
+    /// A bug in the engine (a panic caught by the caller).
+    #[error("internal error: {0}")]
+    Internal(String),
 }

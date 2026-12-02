@@ -6,7 +6,7 @@
 use image::codecs::gif::GifEncoder;
 use image::{Delay, DynamicImage, Frame, ImageBuffer, ImageFormat, Rgba, RgbaImage};
 use std::io::Cursor;
-use vectorr_core::{Error, decode};
+use vectorr_core::{Error, Limits, decode, decode_with};
 use zune_core::bit_depth::BitDepth;
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::EncoderOptions;
@@ -112,6 +112,32 @@ fn psd_composite() {
     let gray = decode(&psd_file(4, 2, 1, 8, &[vec![90u8; n]]), None).unwrap();
     assert!(near(px(&gray, 0, 0), [90, 90, 90, 255], 1));
     truncations_never_panic(&psd_file(4, 2, 3, 8, &planes), None);
+}
+
+#[test]
+fn psd_packbits_and_hostile_lengths() {
+    // 3×1 RGB, each row packed as "repeat value 3 times" (0xFE = -2 → 3 bytes).
+    let mut f = psd_file(3, 1, 3, 8, &[]);
+    f.truncate(f.len() - 2);
+    f[12..14].copy_from_slice(&3u16.to_be_bytes()); // 3 channels
+    f.extend_from_slice(&1u16.to_be_bytes());
+    f.extend_from_slice(&[0, 2, 0, 2, 0, 2]);
+    f.extend_from_slice(&[0xFE, 200, 0xFE, 30, 0xFE, 10]);
+    let r = decode(&f, None).unwrap();
+    assert!(
+        near(px(&r, 2, 0), [200, 30, 10, 255], 1),
+        "{:?}",
+        px(&r, 2, 0)
+    );
+    truncations_never_panic(&f, None);
+    // A resource section claiming 4 GiB, and a row overrunning its width: refused, no allocation.
+    let mut bad = psd_file(3, 1, 3, 8, &[vec![0; 3], vec![0; 3], vec![0; 3]]);
+    bad[30..34].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(decode(&bad, None).is_err());
+    let mut over = f.clone();
+    let k = over.len() - 6;
+    over[k] = 0xF0; // repeat 17 times into a 3-pixel row
+    assert!(decode(&over, None).is_err());
 }
 
 #[test]
@@ -304,4 +330,34 @@ fn exif_orientation_is_applied() {
         px(&r, 0, 0),
         px(&r, 0, 3)
     );
+}
+
+/// The caller's limits apply from the header, whatever the format.
+#[test]
+fn caller_limits() {
+    let small = Limits {
+        max_pixels: 100,
+        pdf: true,
+    };
+    let n = 20 * 10;
+    let psd = psd_file(20, 10, 3, 8, &[vec![0; n], vec![0; n], vec![0; n]]);
+    assert!(matches!(
+        decode_with(&psd, None, small),
+        Err(Error::Unsupported(_))
+    ));
+    let mut png = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(RgbaImage::new(20, 10))
+        .write_to(&mut png, ImageFormat::Png)
+        .unwrap();
+    assert!(decode_with(png.get_ref(), None, small).is_err());
+    assert!(decode_with(png.get_ref(), None, Limits::default()).is_ok());
+    let no_pdf = Limits {
+        max_pixels: 0,
+        pdf: false,
+    };
+    let pdf = pdf_file(100.0, 50.0);
+    assert!(matches!(
+        decode_with(&pdf, None, no_pdf),
+        Err(Error::Unsupported(_))
+    ));
 }

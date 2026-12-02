@@ -11,7 +11,10 @@ fn state(max_sessions: usize) -> Shared {
         sessions: Mutex::new(HashMap::new()),
         cfg: Config {
             max_sessions,
-            max_pixels: 1_000_000,
+            limits: Limits {
+                max_pixels: 1_000_000,
+                pdf: false,
+            },
         },
     })
 }
@@ -165,6 +168,39 @@ async fn refusals() {
     )
     .await;
     assert_eq!(code, StatusCode::PAYLOAD_TOO_LARGE);
+    // PDF input is off unless enabled.
+    let pdf = b"%PDF-1.7\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF".to_vec();
+    let (code, _, body) = call(&app, post(&format!("/api/open{q}"), pdf)).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(String::from_utf8_lossy(&body).contains("PDF"), "{body:?}");
+}
+
+/// A page of another site cannot use a visitor's browser to call the API.
+#[tokio::test]
+async fn cross_site_calls_are_refused() {
+    let st = state(4);
+    let app = app(&st);
+    let q = format!("?s={SID}");
+    let foreign = |k: &str, v: &str| {
+        Request::post(format!("/api/open{q}"))
+            .header(k, v)
+            .header(header::HOST, "nas.local:8080")
+            .body(Body::from(png()))
+            .expect("request")
+    };
+    for (k, v) in [
+        ("sec-fetch-site", "cross-site"),
+        ("origin", "https://evil.example"),
+    ] {
+        let (code, _, _) = call(&app, foreign(k, v)).await;
+        assert_eq!(code, StatusCode::FORBIDDEN, "{k}: {v}");
+    }
+    assert!(st.sessions.lock().expect("sessions").is_empty());
+    // The interface itself: same origin.
+    let (code, h, _) = call(&app, foreign("origin", "http://nas.local:8080")).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(h["x-content-type-options"], "nosniff");
+    assert!(h.contains_key("content-security-policy"));
 }
 
 #[test]

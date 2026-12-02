@@ -47,12 +47,14 @@ The same interface in a browser, for amd64 and arm64:
 
 ```sh
 docker build -t vectorr .
-docker run -d -p 8080:8080 --name vectorr vectorr
+docker run -d -p 8080:8080 --memory 4g --name vectorr vectorr
 ```
 
 Then open http://localhost:8080. Each browser tab works on its own image; nothing is kept on
 disk. There is no login: if the server is reachable from outside, put it behind a reverse
 proxy with authentication. Copying images from the clipboard needs HTTPS (or localhost).
+Large images take a lot of memory while they are traced: `--memory` keeps the container from
+taking the whole machine. The session id is part of the API URLs, so it shows in proxy logs.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -60,6 +62,8 @@ proxy with authentication. Copying images from the clipboard needs HTTPS (or loc
 | `VECTORR_MAX_SESSIONS` | `16` | Tabs served at once (the longest idle one makes room) |
 | `VECTORR_MAX_UPLOAD_MB` | `64` | Largest file accepted |
 | `VECTORR_MAX_MPIX` | `50` | Largest image, in megapixels |
+| `VECTORR_MAX_JOBS` | `2` | Images decoded, traced or exported at once (the others wait) |
+| `VECTORR_PDF` | `0` | `1` accepts PDF files. Their decoder has no limit on compressed data: enable only if every user is trusted |
 
 Without Docker: `npm run build:web` in `app/`, then
 `VECTORR_WEB=app/dist-web cargo run --release -p vectorr-server`.

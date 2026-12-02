@@ -14,7 +14,7 @@ const SCALE: f32 = 2.0;
 const MAX_SIDE: f32 = 4096.0;
 
 /// Renders page 1 at twice its size in points, capped to 4096 pixels on the longest side.
-pub fn first_page(bytes: &[u8]) -> Result<Raster, Error> {
+pub fn first_page(bytes: &[u8], max: u64) -> Result<Raster, Error> {
     let pdf = Pdf::new(bytes.to_vec()).map_err(|e| match e {
         LoadPdfError::Decryption(_) => Error::Unsupported("encrypted PDF".into()),
         LoadPdfError::Invalid => Error::Decode("invalid PDF".into()),
@@ -29,7 +29,7 @@ pub fn first_page(bytes: &[u8]) -> Result<Raster, Error> {
     }
     let scale = SCALE.min(MAX_SIDE / pw.max(ph));
     let (w, h) = ((pw * scale).max(1.0), (ph * scale).max(1.0));
-    check_size(w as u64, h as u64)?;
+    check_size(w as u64, h as u64, max)?;
     let pixmap = render(
         page,
         &RenderCache::new(),
@@ -42,7 +42,7 @@ pub fn first_page(bytes: &[u8]) -> Result<Raster, Error> {
         },
     );
     let (w, h) = (pixmap.width() as u32, pixmap.height() as u32);
-    check_size(w as u64, h as u64)?;
+    check_size(w as u64, h as u64, max)?;
     // Opaque white background: premultiplied and straight alpha are the same.
     Ok(Raster::from_rgba8(w, h, pixmap.data_as_u8_slice()))
 }

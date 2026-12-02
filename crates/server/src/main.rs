@@ -4,17 +4,22 @@
 //! cookie, works without HTTPS). A session holds one image and its latest result; results
 //! and progress go out as server-sent events. Sessions idle for 30 minutes are dropped, and
 //! the oldest idle one makes room when the limit is reached. There is no login: put it behind
-//! a reverse proxy with authentication if it is reachable from outside.
+//! a reverse proxy with authentication if it is reachable from outside. Browsers' requests
+//! to the API from other sites are refused, so a web page cannot use a visitor's browser to
+//! reach a server on their network.
 //!
 //! Environment: `VECTORR_ADDR` (default `0.0.0.0:8080`), `VECTORR_WEB` (the built interface,
 //! default `./web`), `VECTORR_MAX_SESSIONS` (16), `VECTORR_MAX_UPLOAD_MB` (64),
-//! `VECTORR_MAX_MPIX` (largest image in megapixels, 50).
+//! `VECTORR_MAX_MPIX` (largest image in megapixels, 50), `VECTORR_MAX_JOBS` (heavy jobs at
+//! once across sessions, 2), `VECTORR_PDF` (`1` accepts PDF input: its decoder has no cap on
+//! decompressed data, so only where every user is trusted).
 
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Query, State},
+    extract::{DefaultBodyLimit, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{self, Next},
     response::{
         IntoResponse, Response,
         sse::{Event as SseEvent, KeepAlive, Sse},
@@ -29,7 +34,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tokio_stream::{Stream, StreamExt, wrappers::BroadcastStream};
 use tower_http::services::{ServeDir, ServeFile};
-use vectorr_service::{Engine, Event, ExportDto, ImageInfo, SettingsDto};
+
+use vectorr_service::{Engine, Event, ExportDto, ImageInfo, Limits, SettingsDto};
 
 const IDLE: Duration = Duration::from_secs(30 * 60);
 
@@ -41,7 +47,7 @@ struct Session {
 
 struct Config {
     max_sessions: usize,
-    max_pixels: u64,
+    limits: Limits,
 }
 
 struct AppState {
@@ -88,8 +94,9 @@ impl AppState {
             }
         }
         let s = Arc::new(Session {
-            engine: Engine::with_max_pixels(self.cfg.max_pixels),
-            events: broadcast::channel(1024).0,
+            engine: Engine::with_limits(self.cfg.limits),
+            // A few jobs' worth: a listener that stops reading must not hold many results.
+            events: broadcast::channel(64).0,
             seen: Mutex::new(Instant::now()),
         });
         map.insert(id.to_string(), s.clone());
@@ -153,6 +160,15 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The cached PNG, sent without a copy.
+struct Png(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for Png {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 async fn source(State(app): State<Shared>, Query(q): Query<Sid>) -> Result<Response, ApiError> {
     let png = app.session(&q.s)?.engine.source_png().map_err(bad)?;
     Ok((
@@ -160,7 +176,7 @@ async fn source(State(app): State<Shared>, Query(q): Query<Sid>) -> Result<Respo
             (header::CONTENT_TYPE, "image/png"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        png.as_ref().clone(),
+        Bytes::from_owner(Png(png)),
     )
         .into_response())
 }
@@ -325,6 +341,36 @@ fn env_num(name: &str, default: u64) -> u64 {
         .unwrap_or(default)
 }
 
+/// Refuses API calls a browser makes for another site (forged uploads, sessions created by a
+/// foreign page to evict the others), and sets the security headers of every response.
+async fn guard(req: Request, next: Next) -> Response {
+    let h = req.headers();
+    let site = h.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    let host = h.get(header::HOST).and_then(|v| v.to_str().ok());
+    let origin = h
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|o| o.split_once("://").map_or(o, |(_, rest)| rest));
+    let foreign = matches!(site, Some("cross-site" | "same-site"))
+        || origin.is_some_and(|o| o != "null" && Some(o) != host);
+    if req.uri().path().starts_with("/api/") && foreign {
+        return (StatusCode::FORBIDDEN, "cross-site request refused").into_response();
+    }
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    for (k, v) in [
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+        (
+            "content-security-policy",
+            "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline';              connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        ),
+    ] {
+        h.insert(k, HeaderValue::from_static(v));
+    }
+    res
+}
+
 fn router(state: Shared, web: &str, max_upload: usize) -> Router {
     let index = format!("{web}/index.html");
     let api = Router::new()
@@ -340,6 +386,7 @@ fn router(state: Shared, web: &str, max_upload: usize) -> Router {
     Router::new()
         .nest("/api", api)
         .fallback_service(ServeDir::new(web).fallback(ServeFile::new(index)))
+        .layer(middleware::from_fn(guard))
         .with_state(state)
 }
 
@@ -402,9 +449,13 @@ async fn serve(addr: String) -> std::io::Result<()> {
         sessions: Mutex::new(HashMap::new()),
         cfg: Config {
             max_sessions: env_num("VECTORR_MAX_SESSIONS", 16).max(1) as usize,
-            max_pixels: env_num("VECTORR_MAX_MPIX", 50) * 1_000_000,
+            limits: Limits {
+                max_pixels: env_num("VECTORR_MAX_MPIX", 50) * 1_000_000,
+                pdf: env_num("VECTORR_PDF", 0) == 1,
+            },
         },
     });
+    vectorr_service::set_max_jobs(env_num("VECTORR_MAX_JOBS", 2) as usize);
     let max_upload = env_num("VECTORR_MAX_UPLOAD_MB", 64) as usize * 1024 * 1024;
     let sweeper = state.clone();
     tokio::spawn(async move {
