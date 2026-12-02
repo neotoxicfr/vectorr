@@ -282,13 +282,25 @@ impl Session {
             c.step(Stage::Palette)?;
             let d = s.detail;
             let pal: Vec<Feat> = match &s.colors {
-                Colors::Fixed(list) if !list.is_empty() => list
-                    .iter()
-                    .map(|&rgb| {
-                        let l = color::srgb8_to_oklab(rgb);
-                        [l[0], l[1], l[2], 1.0]
-                    })
-                    .collect(),
+                // At most 256 distinct colours: segmentation cost grows with the palette and
+                // colour numbers are 16-bit.
+                Colors::Fixed(list) if !list.is_empty() => {
+                    let mut uniq: Vec<[u8; 3]> = Vec::new();
+                    for c in list {
+                        if uniq.len() == 256 {
+                            break;
+                        }
+                        if !uniq.contains(c) {
+                            uniq.push(*c);
+                        }
+                    }
+                    uniq.iter()
+                        .map(|&rgb| {
+                            let l = color::srgb8_to_oklab(rgb);
+                            [l[0], l[1], l[2], 1.0]
+                        })
+                        .collect()
+                }
                 other => {
                     let max_colors = match other {
                         Colors::Max(k) => (*k).max(1) as usize,

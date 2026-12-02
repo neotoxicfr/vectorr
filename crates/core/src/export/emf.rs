@@ -78,8 +78,9 @@ pub fn write(doc: &VectorDoc, scale: f64) -> Vec<u8> {
         let mut cur = Point::ZERO;
         let mut lines: Vec<(i32, i32)> = Vec::new();
         let mut curves: Vec<(i32, i32)> = Vec::new();
+        // POLYLINETO (6) and POLYBEZIERTO (5): 32-bit points (88/89 are the 16-bit forms).
         let flush = |e: &mut Emf, lines: &mut Vec<(i32, i32)>, curves: &mut Vec<(i32, i32)>| {
-            for (kind, v) in [(89u32, &mut *lines), (88u32, &mut *curves)] {
+            for (kind, v) in [(6u32, &mut *lines), (5u32, &mut *curves)] {
                 if v.is_empty() {
                     continue;
                 }

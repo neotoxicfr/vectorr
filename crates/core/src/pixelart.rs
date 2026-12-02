@@ -1051,19 +1051,27 @@ pub fn vectorize(src: &Raster, s: &Settings) -> Result<VectorDoc, Error> {
 
 /// "Sharp pixels": every region of one colour is its exact outline on the pixel grid (straight
 /// lines between the turns), so the render matches the source pixel for pixel.
-fn vectorize_sharp(src: &Raster, keys: &[[u8; 4]]) -> VectorDoc {
+fn vectorize_sharp(src: &Raster, keys: &[[u8; 4]]) -> Result<VectorDoc, Error> {
     let (w, h) = (src.w as usize, src.h as usize);
-    let mut index: HashMap<[u8; 4], u16> = HashMap::new();
+    let mut index: HashMap<[u8; 4], usize> = HashMap::new();
     let mut colours: Vec<[u8; 4]> = Vec::new();
-    let label: Vec<u16> = keys
+    let label: Vec<usize> = keys
         .iter()
         .map(|&k| {
             *index.entry(k).or_insert_with(|| {
                 colours.push(k);
-                (colours.len() - 1) as u16
+                colours.len() - 1
             })
         })
         .collect();
+    // Colour numbers are 16-bit: more colours than that is a photo, not pixel art.
+    if colours.len() > u16::MAX as usize + 1 {
+        return Err(Error::Unsupported(format!(
+            "{} colours is too many for sharp pixels: use the photo mode",
+            colours.len()
+        )));
+    }
+    let label: Vec<u16> = label.into_iter().map(|l| l as u16).collect();
     // Lightness only breaks ties at diagonal pairs of pixels (darker joined first).
     let pal: Vec<crate::palette::Feat> = colours
         .iter()
@@ -1144,7 +1152,7 @@ fn vectorize_sharp(src: &Raster, keys: &[[u8; 4]]) -> VectorDoc {
     let mut pal_order: Vec<usize> = (0..colours.len()).filter(|&c| per_colour[c] > 0).collect();
     pal_order.sort_by_key(|&c| (std::cmp::Reverse(per_colour[c]), colours[c]));
     doc.palette = pal_order.into_iter().map(|c| colours[c]).collect();
-    doc
+    Ok(doc)
 }
 
 fn vectorize_cells(src: &Raster, s: &Settings) -> Result<VectorDoc, Error> {
@@ -1166,7 +1174,7 @@ fn vectorize_cells(src: &Raster, s: &Settings) -> Result<VectorDoc, Error> {
     let (w, h) = (src.w as i32, src.h as i32);
     let keys: Vec<[u8; 4]> = src.px.par_iter().map(|&p| key(p)).collect();
     if s.sharp_pixels {
-        let mut doc = vectorize_sharp(src, &keys);
+        let mut doc = vectorize_sharp(src, &keys)?;
         doc.refresh_stats();
         doc.stats.millis = t0.elapsed().as_millis() as u64;
         return Ok(doc);

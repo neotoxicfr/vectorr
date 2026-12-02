@@ -5,6 +5,9 @@ use crate::{Error, VectorDoc, render};
 use image::{ExtendedColorType, ImageEncoder, codecs};
 use std::io::Cursor;
 
+/// Largest raster output: 256 Mpx (1 GiB of RGBA, held twice while encoding).
+const MAX_PIXELS: f64 = (1u64 << 28) as f64;
+
 pub fn write(doc: &VectorDoc, f: Format, o: &ExportOptions) -> Result<Vec<u8>, Error> {
     // JPEG has no alpha: flatten on the background, white by default.
     let bg = if f == Format::Jpg {
@@ -12,6 +15,14 @@ pub fn write(doc: &VectorDoc, f: Format, o: &ExportOptions) -> Result<Vec<u8>, E
     } else {
         o.background
     };
+    let (w, h) = (doc.w as f64 * o.scale, doc.h as f64 * o.scale);
+    if w.round() > 32768.0 || h.round() > 32768.0 || w * h > MAX_PIXELS {
+        return Err(Error::Export(format!(
+            "image too large ({}x{}): lower the scale",
+            w.round(),
+            h.round()
+        )));
+    }
     let pm = render::render(doc, o.scale as f32, bg);
     let (w, h) = (pm.width(), pm.height());
     let mut rgba = Vec::with_capacity(pm.data().len());

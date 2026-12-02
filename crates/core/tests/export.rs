@@ -261,6 +261,20 @@ fn split_gives_one_file_per_colour() {
 fn bad_scale_is_an_error() {
     assert!(export(&doc(), Format::Pdf, &opts(0.0)).is_err());
     assert!(export(&doc(), Format::Png, &opts(f64::NAN)).is_err());
+    // Huge scales: refused before flattening (DXF, G-code) or allocating (raster).
+    assert!(export(&doc(), Format::Dxf, &opts(1e12)).is_err());
+    assert!(export(&doc(), Format::Png, &opts(1e12)).is_err());
+    let mut big = doc();
+    (big.w, big.h) = (20000, 20000);
+    assert!(export(&big, Format::Png, &opts(2.0)).is_err());
+    // Cutting options out of range: no "Xinf" or negative feed written.
+    let mut o = opts(1.0);
+    o.gcode.mm_per_px = 1e308;
+    assert!(export(&doc(), Format::Gcode, &o).is_err());
+    let mut o = opts(1.0);
+    o.gcode.feed = -5.0;
+    assert!(export(&doc(), Format::Gcode, &o).is_err());
+    assert!(export(&doc(), Format::Gcode, &opts(1.0)).is_ok());
 }
 
 /// Shapes that are exactly a circle or an ellipse are written natively where the format can.
@@ -332,6 +346,23 @@ fn primitives_are_written_natively() {
         "{}",
         arc[0]
     );
+    // A crescent (circle minus a circle) is no circle for the cutting formats.
+    let mut crescent = circle((50.0, 50.0), 25.0);
+    let mut p = crescent.path.clone();
+    p.extend(Circle::new((60.0, 50.0), 20.0).to_path(0.01));
+    crescent.path = p;
+    crescent.cut = Some(Prim::Circle {
+        c: (60.0, 50.0).into(),
+        r: 20.0,
+    });
+    let d = VectorDoc {
+        shapes: vec![crescent],
+        ..d
+    };
+    let dxf = String::from_utf8(export(&d, Format::Dxf, &opts(1.0)).unwrap()).unwrap();
+    assert!(!dxf.contains("\nCIRCLE\n"));
+    let g = String::from_utf8(export(&d, Format::Gcode, &opts(1.0)).unwrap()).unwrap();
+    assert!(!g.lines().any(|l| l.starts_with("G2 ")), "{g}");
 }
 
 #[test]

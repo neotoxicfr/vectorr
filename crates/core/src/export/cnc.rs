@@ -26,7 +26,8 @@ fn outlines(doc: &VectorDoc, unit: f64, scale: f64) -> Vec<([u8; 3], Vec<Contour
             out.push((key, Vec::new()));
             out.len() - 1
         });
-        if let Some(Prim::Circle { c, r }) = sh.prim {
+        // A circle minus a figure (crescent) is not a circle: written from its path.
+        if let (Some(Prim::Circle { c, r }), None) = (sh.prim, sh.cut) {
             let start = to_out(Point::new(c.x + r, c.y));
             let mut pts: Vec<Point> = flatten(&sh.path, tol)
                 .into_iter()

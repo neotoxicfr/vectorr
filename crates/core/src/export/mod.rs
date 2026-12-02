@@ -131,8 +131,22 @@ impl Format {
 
 /// Writes the document in format `f`.
 pub fn export(doc: &VectorDoc, f: Format, o: &ExportOptions) -> Result<Vec<u8>, Error> {
-    if !(o.scale.is_finite() && o.scale > 0.0) {
+    // Bounded: a huge scale makes vector flattening tolerances (0.1 / scale) loop for ever.
+    if !(0.01..=100.0).contains(&o.scale) {
         return Err(Error::Export(format!("invalid scale {}", o.scale)));
+    }
+    if matches!(f, Format::Hpgl | Format::Gcode) {
+        let g = &o.gcode;
+        let mm = if f == Format::Hpgl {
+            o.hpgl_mm_per_px
+        } else {
+            g.mm_per_px
+        };
+        let feed = |v: f64| v.is_finite() && v > 0.0 && v <= 1e6;
+        if !(mm > 0.0 && mm <= 100.0) || !feed(g.feed) || !feed(g.travel_feed) || g.power > 100_000
+        {
+            return Err(Error::Export("invalid cutting options".into()));
+        }
     }
     match f {
         Format::Svg | Format::SvgCompact => Ok(svg_scaled(doc, f == Format::SvgCompact, o.scale)),

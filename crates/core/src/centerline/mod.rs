@@ -10,6 +10,7 @@ mod skeleton;
 
 use crate::color::{linear_to_srgb, linear_to_srgb_f};
 use crate::doc::{Paint, Shape, Stroke, VectorDoc};
+use crate::fit::line_fit;
 use crate::pipeline::{Background, Settings};
 use crate::{Error, Raster};
 use kurbo::simplify::SimplifyBezPath;
@@ -733,23 +734,6 @@ fn corners(p: &[Point], closed: bool, k: usize, thr: f64) -> Vec<usize> {
         out.pop();
     }
     out
-}
-
-/// Least-squares line through points: (centroid, direction).
-fn line_fit(p: &[Point]) -> Option<(Point, Vec2)> {
-    if p.len() < 2 {
-        return None;
-    }
-    let c = p.iter().fold(Vec2::ZERO, |s, q| s + q.to_vec2()) / p.len() as f64;
-    let (mut xx, mut xy, mut yy) = (0.0, 0.0, 0.0);
-    for q in p {
-        let d = q.to_vec2() - c;
-        xx += d.x * d.x;
-        xy += d.x * d.y;
-        yy += d.y * d.y;
-    }
-    let a = 0.5 * (2.0 * xy).atan2(xx - yy);
-    Some((c.to_point(), Vec2::new(a.cos(), a.sin())))
 }
 
 /// Intersection of the lines fitted on `a` and `b`, unless they are nearly parallel.

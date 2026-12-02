@@ -81,7 +81,12 @@ pub fn write(doc: &crate::VectorDoc, scale: f64, lines: bool) -> Vec<u8> {
             layers.push(key);
             layers.len() - 1
         });
-        items.push((li, flatten(&sh.path, tol), sh.prim));
+        // A circle minus a figure (crescent) is not a circle: written from its path.
+        items.push((
+            li,
+            flatten(&sh.path, tol),
+            sh.prim.filter(|_| sh.cut.is_none()),
+        ));
     }
     let name = |c: [u8; 3]| format!("C_{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
     let true_color = |c: [u8; 3]| ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32;

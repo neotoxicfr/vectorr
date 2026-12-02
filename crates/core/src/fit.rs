@@ -91,7 +91,7 @@ fn turn(p: &[Point], i: usize, k: usize, closed: bool) -> Option<f64> {
 }
 
 /// Least-squares line through points: (centroid, direction).
-fn line_fit(p: &[Point]) -> Option<(Point, Vec2)> {
+pub(crate) fn line_fit(p: &[Point]) -> Option<(Point, Vec2)> {
     if p.len() < 2 {
         return None;
     }
@@ -981,11 +981,6 @@ pub(crate) fn rect_at(p: &[Point], rot: f64, tol: f64) -> Option<Prim> {
     // The box above reaches the outermost points (a corner that bulges, a stair step):
     // least squares over all of them puts the sides where most points are.
     Some(crate::refine::refine_prim(pr, p, tol, 3).unwrap_or(pr))
-}
-
-/// Evaluates the end point of a segment list (for checks).
-pub fn end_point(s: &[PathSeg]) -> Option<Point> {
-    s.last().map(|x| x.eval(1.0))
 }
 
 /// Appends a segment to a path.
