@@ -22,3 +22,8 @@ codegen-units = 1
 
 [profile.bench]
 debug = true
+
+# kurbo 0.13.1 with a fix: its root finder (solve_itp_fallible) never returned on some
+# curves fitted by fit_to_bezpath (see vendor/kurbo/VECTORR.md).
+[patch.crates-io]
+kurbo = { path = "vendor/kurbo" }
