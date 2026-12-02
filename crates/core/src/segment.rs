@@ -76,7 +76,12 @@ fn initial_labels(
                 return (lab, 1.0, NO_PARTNER);
             }
             let (x, y) = (i % w, i / w);
+            // Candidate colours, and whether some pixel of the window is that colour within
+            // the noise (a colour only reached by other blended pixels is weakly supported:
+            // JPEG drops the chroma of edge pixels, which then look like a blend with any
+            // colour of similar lightness).
             let mut cand = [u16::MAX; 9];
+            let mut pure = [false; 9];
             let mut n = 0;
             for dy in -1i32..=1 {
                 for dx in -1i32..=1 {
@@ -84,11 +89,13 @@ fn initial_labels(
                     if xx < 0 || yy < 0 || xx >= w as i32 || yy >= h as i32 {
                         continue;
                     }
-                    let l = near[yy as usize * w + xx as usize].0;
-                    if !cand[..n].contains(&l) {
+                    let (l, d) = near[yy as usize * w + xx as usize];
+                    let k = cand[..n].iter().position(|&c| c == l).unwrap_or_else(|| {
                         cand[n] = l;
                         n += 1;
-                    }
+                        n - 1
+                    });
+                    pure[k] |= d < tau2;
                 }
             }
             let v = &f[i];
@@ -114,7 +121,7 @@ fn initial_labels(
             };
             for a in 0..n {
                 for b in a + 1..n {
-                    try_pair(cand[a], cand[b], 1.0);
+                    try_pair(cand[a], cand[b], if pure[a] && pure[b] { 1.0 } else { 3.0 });
                 }
             }
             // A faint thin line may have no pixel nearest to its own colour within the 3×3
@@ -616,6 +623,37 @@ mod tests {
         for x in 0..w {
             assert!((3..=4).any(|y| s.label[y * w + x] == 1), "gap at x={x}");
         }
+    }
+
+    /// JPEG drops the chroma of an edge pixel between dark blue and white: the grey pixel
+    /// must stay a blue/white blend, not become a speck of the green that a neighbouring
+    /// grey (itself a blend) happens to be nearest to.
+    #[test]
+    fn colourless_jpeg_edge_keeps_its_true_partner() {
+        let white = [1.0, 0.0, 0.0, 1.0];
+        let green = [0.722, -0.060, 0.016, 1.0];
+        let blue = [0.379, 0.010, -0.047, 1.0];
+        let (w, h) = (5, 3);
+        let mut f = vec![white; w * h];
+        for x in 0..w {
+            f[2 * w + x] = blue;
+        }
+        f[w + 1] = [0.78, 0.0, 0.0, 1.0];
+        f[w + 2] = [0.51, 0.0, 0.0, 1.0];
+        f[w + 3] = blue;
+        f[w + 4] = blue;
+        let s = segment(
+            &f,
+            w,
+            h,
+            &[white, green, blue],
+            &SegOpts {
+                lambda: 0.0,
+                tau: 0.04,
+                min_area: 1,
+            },
+        );
+        assert_eq!((s.label[w + 2], s.partner[w + 2]), (2, 0));
     }
 
     #[test]
