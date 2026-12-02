@@ -20,6 +20,7 @@ pub mod topo;
 
 pub use decode::decode;
 pub use doc::{Paint, Shape, Stats, Stop, Stroke, VectorDoc};
+pub use export::{ExportOptions, Format, export, export_split};
 pub use metrics::{Fidelity, fidelity};
 pub use pipeline::{Background, Colors, Control, Mode, Refine, Session, Settings, Stacking, Stage};
 pub use raster::Raster;
