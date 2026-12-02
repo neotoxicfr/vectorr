@@ -206,6 +206,19 @@ impl Session {
             });
         }
         c.step(Stage::Prepare)?;
+        // Pixel art and line art have their own engines; they are fast enough to skip caching.
+        let special = match s.mode {
+            Mode::PixelArt => Some(crate::pixelart::vectorize(&self.original, s)),
+            Mode::LineArt => Some(crate::centerline::vectorize(&self.original, s)),
+            _ => None,
+        };
+        if let Some(r) = special {
+            let mut doc = r?;
+            c.step(Stage::Done)?;
+            doc.refresh_stats();
+            doc.stats.millis = t0.elapsed().as_millis() as u64;
+            return Ok(doc);
+        }
         if self
             .prepared
             .as_ref()
