@@ -1,0 +1,15 @@
+[package]
+name = "vectorr-service"
+description = "Vectorr: one image, its background job and exports, shared by the desktop app and the web server"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+vectorr-core = { path = "../core" }

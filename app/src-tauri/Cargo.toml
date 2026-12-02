@@ -19,6 +19,4 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
-serde = { version = "1", features = ["derive"] }
-vectorr-core = { path = "../../crates/core" }
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+vectorr-service = { path = "../../crates/service" }
