@@ -231,6 +231,32 @@ fn write_with(doc: &VectorDoc, compact: bool, keyed: bool) -> String {
                     num(ry, prec)
                 );
             }
+            Some(Prim::Rect { c, w, h, rot, r }) => {
+                let deg = rot.to_degrees();
+                let tf = if deg.abs() < 1e-3 {
+                    String::new()
+                } else {
+                    format!(
+                        r#" transform="rotate({} {} {})""#,
+                        num(deg, 3),
+                        num(c.x, prec),
+                        num(c.y, prec)
+                    )
+                };
+                let rx = if r > 0.0 {
+                    format!(r#" rx="{}""#, num(r, prec))
+                } else {
+                    String::new()
+                };
+                let _ = write!(
+                    s,
+                    r#"<rect {attrs} x="{}" y="{}" width="{}" height="{}"{rx}{tf}/>{nl}"#,
+                    num(c.x - w / 2.0, prec),
+                    num(c.y - h / 2.0, prec),
+                    num(w, prec),
+                    num(h, prec)
+                );
+            }
             None => {
                 let _ = write!(
                     s,

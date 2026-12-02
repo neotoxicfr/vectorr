@@ -58,6 +58,14 @@ pub enum Prim {
         ry: f64,
         rot: f64,
     },
+    /// Rectangle of size `w`×`h` centred on `c`, turned by `rot`, corner radius `r` (0: sharp).
+    Rect {
+        c: Point,
+        w: f64,
+        h: f64,
+        rot: f64,
+        r: f64,
+    },
 }
 
 impl Prim {
@@ -76,6 +84,13 @@ impl Prim {
                 rx: rx * k,
                 ry: ry * k,
                 rot,
+            },
+            Prim::Rect { c, w, h, rot, r } => Prim::Rect {
+                c: p(c),
+                w: w * k,
+                h: h * k,
+                rot,
+                r: r * k,
             },
         })
     }

@@ -279,10 +279,22 @@ fn primitives_are_written_natively() {
             rot: 0.5,
         }),
     };
+    let rect = Shape {
+        path: Rect::new(10.0, 70.0, 40.0, 90.0).to_path(0.1),
+        fill: Some(Paint::Solid([30, 200, 30, 255])),
+        stroke: None,
+        prim: Some(Prim::Rect {
+            c: (25.0, 80.0).into(),
+            w: 30.0,
+            h: 20.0,
+            rot: 0.0,
+            r: 4.0,
+        }),
+    };
     let d = VectorDoc {
         w: 200,
         h: 100,
-        shapes: vec![circle((50.0, 50.0), 25.0), ellipse],
+        shapes: vec![circle((50.0, 50.0), 25.0), ellipse, rect],
         palette: vec![[200, 30, 30, 255], [30, 30, 200, 255]],
         ..Default::default()
     };
@@ -293,6 +305,10 @@ fn primitives_are_written_natively() {
     );
     assert!(
         svg.contains(r#"rx="40" ry="20" transform="rotate(28.648 150 50)""#),
+        "{svg}"
+    );
+    assert!(
+        svg.contains(r#"x="10" y="70" width="30" height="20" rx="4"/>"#),
         "{svg}"
     );
     let dxf = String::from_utf8(export(&d, Format::Dxf, &opts(1.0)).unwrap()).unwrap();

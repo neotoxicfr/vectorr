@@ -405,18 +405,6 @@ fn closed_prim(p: &[Point], tol: f64) -> Option<Prim> {
         return None;
     }
     let (rx, ry) = (2.0 * l1.sqrt(), 2.0 * l2.sqrt());
-    let rot = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
-    let c = Point::new(cx, cy);
-    let (cs, sn) = (rot.cos(), rot.sin());
-    let off = |q: &Point| -> f64 {
-        let d = *q - c;
-        let (u, v) = (d.x * cs + d.y * sn, -d.x * sn + d.y * cs);
-        let k = ((u / rx).powi(2) + (v / ry).powi(2)).sqrt();
-        if k < 1e-9 {
-            return f64::MAX;
-        }
-        u.hypot(v) * (1.0 - 1.0 / k)
-    };
     if rx - ry < tol {
         let (c, r) = fit_circle(p)?;
         return p
@@ -424,9 +412,30 @@ fn closed_prim(p: &[Point], tol: f64) -> Option<Prim> {
             .all(|q| (q.distance(c) - r).abs() <= tol * 0.5)
             .then_some(Prim::Circle { c, r });
     }
-    p.iter()
-        .all(|q| off(q).abs() <= tol * 0.5)
-        .then_some(Prim::Ellipse { c, rx, ry, rot })
+    // Major axis direction, brought within ±45° by swapping the axes.
+    let mut rot = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
+    let (mut rx, mut ry) = (rx, ry);
+    if rot.abs() > std::f64::consts::FRAC_PI_4 {
+        std::mem::swap(&mut rx, &mut ry);
+        rot -= std::f64::consts::FRAC_PI_2.copysign(rot);
+    }
+    let c = Point::new(cx, cy);
+    let fits = |rot: f64| {
+        let (cs, sn) = (rot.cos(), rot.sin());
+        p.iter().all(|q| {
+            let d = *q - c;
+            let (u, v) = (d.x * cs + d.y * sn, -d.x * sn + d.y * cs);
+            let k = ((u / rx).powi(2) + (v / ry).powi(2)).sqrt();
+            k > 1e-9 && (u.hypot(v) * (1.0 - 1.0 / k)).abs() <= tol * 0.5
+        })
+    };
+    // Simplest model first: upright when that also fits.
+    if rot.abs() < 2f64.to_radians() && fits(0.0) {
+        rot = 0.0;
+    } else if !fits(rot) {
+        return None;
+    }
+    Some(Prim::Ellipse { c, rx, ry, rot })
 }
 
 /// Path segments of a primitive, starting and ending at its first point.
@@ -435,6 +444,12 @@ fn prim_segs(pr: Prim, tol: f64) -> Vec<PathSeg> {
         Prim::Circle { c, r } => kurbo::Circle::new(c, r).to_path(tol * 0.25),
         Prim::Ellipse { c, rx, ry, rot } => {
             kurbo::Ellipse::new(c, Vec2::new(rx, ry), rot).to_path(tol * 0.25)
+        }
+        Prim::Rect { c, w, h, rot, r } => {
+            let rr = kurbo::RoundedRect::new(-w / 2.0, -h / 2.0, w / 2.0, h / 2.0, r);
+            let mut p = rr.to_path(tol * 0.25);
+            p.apply_affine(kurbo::Affine::translate(c.to_vec2()) * kurbo::Affine::rotate(rot));
+            p
         }
     };
     path.segments().collect()
@@ -524,7 +539,9 @@ fn fit_curve(c: &Curve, seg: &Seg, o: &FitOpts) -> (Vec<PathSeg>, Option<Prim>) 
             if !border {
                 let last = pts.len() - 1;
                 taubin(&mut pts[..=last], iters);
-                if let Some(pr) = closed_prim(&pts[..last], o.tol) {
+                let pr =
+                    closed_prim(&pts[..last], o.tol).or_else(|| rect_prim(&pts[..last], o.tol));
+                if let Some(pr) = pr {
                     return (prim_segs(pr, o.tol), Some(pr));
                 }
             }
@@ -538,14 +555,113 @@ fn fit_curve(c: &Curve, seg: &Seg, o: &FitOpts) -> (Vec<PathSeg>, Option<Prim>) 
         idx = idx.iter().map(|&i| i - shift).collect();
         idx.push(pts.len() - 1);
     }
-    for w in idx.windows(2) {
-        let run = &mut pts[w[0]..=w[1]];
-        if !border {
-            taubin(run, iters);
+    if !border {
+        for w in idx.windows(2) {
+            taubin(&mut pts[w[0]..=w[1]], iters);
         }
-        fit_run(run, o.tol, &mut out);
+        if c.closed
+            && let Some(pr) = rect_prim(&pts[..pts.len() - 1], o.tol)
+        {
+            return (prim_segs(pr, o.tol), Some(pr));
+        }
+    }
+    for w in idx.windows(2) {
+        fit_run(&pts[w[0]..=w[1]], o.tol, &mut out);
     }
     (out, None)
+}
+
+/// Rectangle, possibly rotated and with rounded corners, through the closed polygon `p`
+/// within `tol`. Orientation: length-weighted circular mean of the edge directions modulo
+/// 90°; size: bounding box in that frame; corner radius: best fit of the rounded-box
+/// distance function.
+fn rect_prim(p: &[Point], tol: f64) -> Option<Prim> {
+    let n = p.len();
+    if n < 8 {
+        return None;
+    }
+    let (mut sc, mut ss) = (0.0, 0.0);
+    for i in 0..n {
+        let d = p[(i + 1) % n] - p[i];
+        let l = d.hypot();
+        if l > 1e-9 {
+            let a = 4.0 * d.y.atan2(d.x);
+            sc += l * a.cos();
+            ss += l * a.sin();
+        }
+    }
+    let rot = ss.atan2(sc) / 4.0;
+    // Simplest model first: upright when that also fits.
+    if rot.abs() < 2f64.to_radians()
+        && let Some(r) = rect_at(p, 0.0, tol)
+    {
+        return Some(r);
+    }
+    rect_at(p, rot, tol)
+}
+
+fn rect_at(p: &[Point], rot: f64, tol: f64) -> Option<Prim> {
+    let (cs, sn) = (rot.cos(), rot.sin());
+    let local: Vec<(f64, f64)> = p
+        .iter()
+        .map(|q| (q.x * cs + q.y * sn, -q.x * sn + q.y * cs))
+        .collect();
+    let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for &(x, y) in &local {
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        y0 = y0.min(y);
+        y1 = y1.max(y);
+    }
+    let (hw, hh) = ((x1 - x0) / 2.0, (y1 - y0) / 2.0);
+    if hw < 2.0 || hh < 2.0 {
+        return None;
+    }
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let err = |r: f64| -> f64 {
+        local
+            .iter()
+            .map(|&(x, y)| {
+                let (qx, qy) = ((x - mx).abs() - hw + r, (y - my).abs() - hh + r);
+                (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r).abs()
+            })
+            .fold(0.0, f64::max)
+    };
+    let rmax = hw.min(hh);
+    let steps = 64;
+    let mut best = (f64::MAX, 0.0);
+    for k in 0..=steps {
+        let r = rmax * k as f64 / steps as f64;
+        let e = err(r);
+        if e < best.0 {
+            best = (e, r);
+        }
+    }
+    let span = rmax / steps as f64;
+    for k in -16..=16 {
+        let r = (best.1 + span * k as f64 / 16.0).clamp(0.0, rmax);
+        let e = err(r);
+        if e < best.0 {
+            best = (e, r);
+        }
+    }
+    if best.0 > tol * 0.5 {
+        return None;
+    }
+    // Sharp corners when they fit too (aliasing rounds them slightly).
+    let r = if err(0.0) <= tol * 0.5 { 0.0 } else { best.1 };
+    // A squarish box rounded almost to a circle is a circle the circle test missed (noise):
+    // leave it to the free-form fit rather than calling it a rectangle. Pills stay.
+    if r > 0.6 * rmax && hw.max(hh) < 1.5 * rmax {
+        return None;
+    }
+    Some(Prim::Rect {
+        c: Point::new(mx * cs - my * sn, mx * sn + my * cs),
+        w: 2.0 * hw,
+        h: 2.0 * hh,
+        rot,
+        r,
+    })
 }
 
 /// Evaluates the end point of a segment list (for checks).
@@ -594,6 +710,7 @@ pub fn loop_path(path: &mut BezPath, parts: &[(u32, bool)], fitted: &[Vec<PathSe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kurbo::ParamCurveArclen;
 
     fn ring(c: Point, rx: f64, ry: f64, rot: f64, n: usize, noise: f64) -> Vec<Point> {
         (0..n)
@@ -641,6 +758,47 @@ mod tests {
             })
             .collect();
         assert_eq!(closed_prim(&sq, 0.5), None);
+    }
+
+    /// Samples along a rounded rectangle outline (centre, size, turn, radius), ~1 px apart.
+    fn rounded(c: Point, w: f64, h: f64, rot: f64, r: f64) -> Vec<Point> {
+        let mut path =
+            kurbo::RoundedRect::new(-w / 2.0, -h / 2.0, w / 2.0, h / 2.0, r).to_path(0.01);
+        path.apply_affine(kurbo::Affine::translate(c.to_vec2()) * kurbo::Affine::rotate(rot));
+        let mut out = Vec::new();
+        for s in path.segments() {
+            let n = (s.arclen(0.01) as usize).max(1);
+            for k in 0..n {
+                out.push(s.eval(k as f64 / n as f64));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn rectangles_are_recognised_simplest_first() {
+        let c = Point::new(60.0, 40.0);
+        // Nearly upright, sharp: snapped to upright, no radius.
+        match rect_prim(&rounded(c, 50.0, 30.0, 0.004, 0.0), 0.5) {
+            Some(Prim::Rect { w, h, rot, r, .. }) => {
+                assert!((w - 50.0).abs() < 0.25 && (h - 30.0).abs() < 0.25, "{w} {h}");
+                assert_eq!((rot, r), (0.0, 0.0));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Turned and rounded.
+        match rect_prim(&rounded(c, 50.0, 30.0, 0.5, 6.0), 0.5) {
+            Some(Prim::Rect { rot, r, .. }) => {
+                assert!(
+                    (rot - 0.5).abs() < 0.01 && (r - 6.0).abs() < 0.3,
+                    "{rot} {r}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        // A square rounded almost into a circle is left alone; a pill is kept.
+        assert_eq!(rect_prim(&rounded(c, 30.0, 30.0, 0.0, 14.0), 0.5), None);
+        assert!(rect_prim(&rounded(c, 60.0, 20.0, 0.0, 10.0), 0.5).is_some());
     }
 
     #[test]
