@@ -4,6 +4,7 @@
 // iterator chains in numeric code.
 #![allow(clippy::needless_range_loop)]
 
+pub mod centerline;
 pub mod color;
 pub mod decode;
 pub mod doc;
