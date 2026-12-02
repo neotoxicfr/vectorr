@@ -112,6 +112,15 @@ pub fn path_data(p: &kurbo::BezPath, prec: usize) -> String {
 
 /// Writes the document as SVG. `compact` drops whitespace and lowers precision.
 pub fn write(doc: &VectorDoc, compact: bool) -> String {
+    write_with(doc, compact, false)
+}
+
+/// Compact SVG whose paths carry their layer colour (`data-c="#rrggbb"`), for the preview.
+pub fn write_keyed(doc: &VectorDoc) -> String {
+    write_with(doc, true, true)
+}
+
+fn write_with(doc: &VectorDoc, compact: bool, keyed: bool) -> String {
     let prec = if compact { 2 } else { 3 };
     let nl = if compact { "" } else { "\n" };
     let mut s = String::new();
@@ -177,6 +186,13 @@ pub fn write(doc: &VectorDoc, compact: bool) -> String {
             }
         };
         let mut attrs = format!(r#"fill="{fill}""#);
+        if keyed && let Some(c) = sh.key_color() {
+            let _ = write!(
+                attrs,
+                r##" data-c="#{:02x}{:02x}{:02x}""##,
+                c[0], c[1], c[2]
+            );
+        }
         if let Some(Paint::Solid(c)) = &sh.fill
             && c[3] < 255
         {

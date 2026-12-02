@@ -26,6 +26,9 @@ export interface ImageInfo {
 export interface Layer {
   color: string;
   shapes: number;
+  /** Share of the image the colour paints, 0–1. */
+  coverage: number;
+  background: boolean;
 }
 
 export interface Result {

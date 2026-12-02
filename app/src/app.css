@@ -79,6 +79,12 @@ body {
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
   user-select: none;
+  accent-color: var(--acc);
+  scrollbar-color: var(--line) transparent;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--acc) 35%, transparent);
 }
 
 button,

@@ -140,6 +140,8 @@ struct ResultEvt {
 struct LayerDto {
     color: String,
     shapes: usize,
+    coverage: f64,
+    background: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -262,24 +264,14 @@ fn encode_png(src: &Raster) -> Vec<u8> {
     out
 }
 
-/// Colours of the result with their shape count, in palette order (fills, or strokes for line art).
 fn layers(doc: &VectorDoc) -> Vec<LayerDto> {
-    let mut out: Vec<([u8; 4], usize)> = Vec::new();
-    for s in &doc.shapes {
-        let c = match (&s.fill, &s.stroke) {
-            (Some(p), _) => p.average(),
-            (None, Some(st)) => st.color,
-            (None, None) => continue,
-        };
-        match out.iter_mut().find(|(k, _)| k[..3] == c[..3]) {
-            Some((_, n)) => *n += 1,
-            None => out.push((c, 1)),
-        }
-    }
-    out.into_iter()
-        .map(|(c, shapes)| LayerDto {
-            color: hex(c),
-            shapes,
+    doc.layers()
+        .into_iter()
+        .map(|l| LayerDto {
+            color: hex(l.color),
+            shapes: l.shapes,
+            coverage: l.coverage,
+            background: l.background,
         })
         .collect()
 }
@@ -296,12 +288,11 @@ fn stage_name(s: Stage) -> &'static str {
 }
 
 fn result_evt(job: u64, preview: bool, doc: &VectorDoc) -> ResultEvt {
-    let text = svg::write(doc, true);
     ResultEvt {
         job,
         preview,
-        bytes: text.len(),
-        svg: text,
+        bytes: svg::write(doc, true).len(),
+        svg: svg::write_keyed(doc),
         shapes: doc.stats.shapes,
         nodes: doc.stats.nodes,
         colors: doc.stats.colors,

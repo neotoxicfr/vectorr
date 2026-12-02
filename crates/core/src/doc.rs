@@ -52,6 +52,28 @@ pub struct Shape {
     pub stroke: Option<Stroke>,
 }
 
+impl Shape {
+    /// The colour the shape is listed under: its fill (a gradient's middle colour) or its stroke.
+    pub fn key_color(&self) -> Option<[u8; 4]> {
+        match (&self.fill, &self.stroke) {
+            (Some(p), _) => Some(p.average()),
+            (None, Some(st)) => Some(st.color),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Shapes of one colour, for the layer list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layer {
+    pub color: [u8; 4],
+    pub shapes: usize,
+    /// Painted area as a share of the image (0–1); strokes count length × width.
+    pub coverage: f64,
+    /// On top at three or four corners of the image.
+    pub background: bool,
+}
+
 /// Figures shown to the user and used by the bench.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stats {
@@ -92,5 +114,104 @@ impl VectorDoc {
         self.stats.shapes = self.shapes.len();
         self.stats.nodes = self.node_count();
         self.stats.colors = self.palette.len();
+    }
+
+    /// Shapes grouped by colour, largest coverage first.
+    pub fn layers(&self) -> Vec<Layer> {
+        use kurbo::Shape as _;
+        let mut out: Vec<Layer> = Vec::new();
+        for s in &self.shapes {
+            let Some(c) = s.key_color() else { continue };
+            let area = if s.fill.is_some() {
+                s.path.area().abs()
+            } else {
+                s.path.perimeter(0.5) * s.stroke.map_or(0.0, |st| st.width as f64)
+            };
+            match out.iter_mut().find(|l| l.color[..3] == c[..3]) {
+                Some(l) => {
+                    l.shapes += 1;
+                    l.coverage += area;
+                }
+                None => out.push(Layer {
+                    color: c,
+                    shapes: 1,
+                    coverage: area,
+                    background: false,
+                }),
+            }
+        }
+        let (w, h) = (self.w as f64, self.h as f64);
+        for l in &mut out {
+            l.coverage = (l.coverage / (w * h).max(1.0)).min(1.0);
+        }
+        let corners = [
+            (0.5, 0.5),
+            (w - 0.5, 0.5),
+            (0.5, h - 0.5),
+            (w - 0.5, h - 0.5),
+        ];
+        let mut votes = vec![0; out.len()];
+        for (x, y) in corners {
+            let top = self
+                .shapes
+                .iter()
+                .rev()
+                .find(|s| s.fill.is_some() && s.path.contains(Point::new(x, y)))
+                .and_then(Shape::key_color);
+            if let Some(i) = top.and_then(|c| out.iter().position(|l| l.color[..3] == c[..3])) {
+                votes[i] += 1;
+            }
+        }
+        if let Some(i) = votes.iter().position(|&v| v >= 3) {
+            out[i].background = true;
+        }
+        out.sort_by(|a, b| b.coverage.total_cmp(&a.coverage));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kurbo::{Rect, Shape as _};
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64, c: [u8; 4]) -> Shape {
+        Shape {
+            path: Rect::new(x0, y0, x1, y1).to_path(0.1),
+            fill: Some(Paint::Solid(c)),
+            stroke: None,
+        }
+    }
+
+    #[test]
+    fn layers_share_and_background() {
+        let doc = VectorDoc {
+            w: 10,
+            h: 10,
+            shapes: vec![
+                rect(0.0, 0.0, 10.0, 10.0, [255, 255, 255, 255]),
+                rect(2.0, 2.0, 4.0, 4.0, [255, 0, 0, 255]),
+                rect(5.0, 5.0, 7.0, 7.0, [255, 0, 0, 255]),
+            ],
+            ..Default::default()
+        };
+        let l = doc.layers();
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].color, [255, 255, 255, 255]);
+        assert!(l[0].background && !l[1].background);
+        assert!((l[0].coverage - 1.0).abs() < 1e-9);
+        assert_eq!(l[1].shapes, 2);
+        assert!((l[1].coverage - 0.08).abs() < 1e-9);
+    }
+
+    #[test]
+    fn no_background_without_corners() {
+        let doc = VectorDoc {
+            w: 10,
+            h: 10,
+            shapes: vec![rect(1.0, 1.0, 9.0, 9.0, [0, 0, 0, 255])],
+            ..Default::default()
+        };
+        assert!(!doc.layers()[0].background);
     }
 }

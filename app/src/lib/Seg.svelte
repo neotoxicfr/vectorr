@@ -50,15 +50,13 @@
     border-radius: var(--radius);
   }
   button {
-    flex: 1;
-    min-width: 0;
+    /* Labels never truncate: each button is at least as wide as its text. */
+    flex: 1 1 auto;
     height: 24px;
-    padding: 0 5px;
+    padding: 0 3px;
     border-radius: 5px;
     color: var(--dim);
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   button:hover:not(:disabled):not(.on) {
     color: var(--text);

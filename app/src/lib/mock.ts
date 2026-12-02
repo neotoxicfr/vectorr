@@ -13,9 +13,10 @@ const SHAPES: [string, string][] = [
   ["#151515", "M300 190L318 243L374 243L329 276L346 330L300 297L254 330L271 276L226 243L282 243Z"],
   ["#f2b704", "M400 330a68 42 -20 1 1-.1 0Z"],
 ];
+const COVER = [0.62, 0.14, 0.13, 0.04, 0.02, 0.05];
 const svg = (o = 1) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">` +
-  SHAPES.map(([c, d]) => `<path fill="${c}" d="${d}"/>`).join("") +
+  SHAPES.map(([c, d]) => `<path fill="${c}" data-c="${c}" d="${d}"/>`).join("") +
   "</svg>".repeat(o);
 
 let ev: Events | null = null;
@@ -59,7 +60,7 @@ export const mockBackend: Backend = {
         millis: 38,
         bytes: svg().length,
         palette: SHAPES.map(([c]) => c),
-        layers: SHAPES.map(([color]) => ({ color, shapes: 1 })),
+        layers: SHAPES.map(([color], i) => ({ color, shapes: 1, coverage: COVER[i], background: i === 0 })),
       };
       ev?.result(r);
       ev?.fidelity({ job: j, ssim: 0.991, deltaE: 0.42 });

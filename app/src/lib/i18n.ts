@@ -49,6 +49,7 @@ const fr = {
   colorsFixed: "Ma palette",
   maxColors: "Nombre maximum",
   layerShapes: (n: number) => (n > 1 ? `${n} formes` : `${n} forme`),
+  layerBackground: "Fond",
   hideColor: "Masquer cette couleur",
   showColor: "Afficher cette couleur",
   editColor: "Modifier cette couleur",
@@ -172,6 +173,7 @@ const en: Messages = {
   colorsFixed: "My palette",
   maxColors: "Maximum count",
   layerShapes: (n: number) => (n > 1 ? `${n} shapes` : `${n} shape`),
+  layerBackground: "Background",
   hideColor: "Hide this colour",
   showColor: "Show this colour",
   editColor: "Edit this colour",
@@ -252,6 +254,9 @@ const nf = new Intl.NumberFormat(lang);
 const nf1 = new Intl.NumberFormat(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 export const num = (n: number) => nf.format(n);
 export const num1 = (n: number) => nf1.format(n);
+const nfp = new Intl.NumberFormat(lang, { style: "percent", maximumFractionDigits: 0 });
+/** Share 0–1 as a whole percentage; below 1 % reads "< 1 %". */
+export const pct = (x: number) => (x > 0 && x < 0.01 ? `< ${nfp.format(0.01)}` : nfp.format(x));
 export function bytes(n: number): string {
   const k = lang === "fr" ? ["o", "Ko", "Mo"] : ["B", "KB", "MB"];
   if (n < 1024) return `${nf.format(n)} ${k[0]}`;

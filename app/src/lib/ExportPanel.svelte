@@ -188,11 +188,11 @@
     background: var(--hover);
   }
   fieldset label.on {
-    background: var(--acc);
-    color: var(--acc-text);
+    background: color-mix(in srgb, var(--acc) 22%, transparent);
+    color: var(--text);
     font-weight: 600;
   }
-  fieldset label:focus-within {
+  fieldset label:has(input:focus-visible) {
     outline: 2px solid var(--focus);
     outline-offset: 1px;
   }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { app } from "./state.svelte";
-  import { t } from "./i18n";
+  import { t, pct } from "./i18n";
   import type { Mode } from "./backend";
   import Seg from "./Seg.svelte";
   import Slider from "./Slider.svelte";
@@ -31,7 +31,7 @@
   // The shown list: the result's layers, or the fixed palette while it is being edited.
   const layers = $derived(
     s.colors.kind === "fixed" && !app.result
-      ? s.colors.list.map((color) => ({ color, shapes: 0 }))
+      ? s.colors.list.map((color) => ({ color, shapes: 0, coverage: 0, background: false }))
       : (app.result?.layers ?? []),
   );
   const fixed = $derived(s.colors.kind === "fixed");
@@ -83,8 +83,8 @@
               onblur={() => (app.hover = null)}
               onchange={(e) => app.editColor(l.color, e.currentTarget.value)} />
           </label>
-          <span class="hex tnum">{l.color}</span>
-          {#if l.shapes}<span class="n tnum">{t.layerShapes(l.shapes)}</span>{/if}
+          <span class="hex tnum" title={l.background ? l.color : undefined}>{l.background ? t.layerBackground : l.color}</span>
+          {#if l.shapes}<span class="n tnum" title={t.layerShapes(l.shapes)}>{pct(l.coverage)}</span>{/if}
           {#if fixed}
             <button class="mini" title={t.removeColor} aria-label="{t.removeColor} {l.color}" onclick={() => app.removeColor(l.color)}>
               <Icon name="x" size={14} />
@@ -262,10 +262,8 @@
   }
   .field {
     display: grid;
-    grid-template-columns: 76px 1fr;
-    align-items: center;
-    gap: 10px;
-    min-height: 32px;
+    gap: 6px;
+    margin-top: 4px;
   }
   footer {
     margin-top: auto;

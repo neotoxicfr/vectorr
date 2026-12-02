@@ -43,6 +43,17 @@
     if (untrack(() => fitted)) untrack(fit);
   });
 
+  // Ctrl+0 fit, Ctrl+1 actual size, Ctrl+= / Ctrl+- zoom.
+  function zoomKeys(e: KeyboardEvent) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (e.key === "0") fit();
+    else if (e.key === "1") zoomAt(1);
+    else if (e.key === "=" || e.key === "+") zoomAt(z * 1.25);
+    else if (e.key === "-") zoomAt(z / 1.25);
+    else return;
+    e.preventDefault();
+  }
+
   function wheel(e: WheelEvent) {
     e.preventDefault();
     const r = viewport.getBoundingClientRect();
@@ -85,18 +96,15 @@
     e.preventDefault();
   }
 
-  // Colour isolation and hiding, matched on the fill or stroke the SVG writer emits
-  // (it shortens #aabbcc to #abc).
-  const short = (c: string) => (c[1] === c[2] && c[3] === c[4] && c[5] === c[6] ? `#${c[1]}${c[3]}${c[5]}` : c);
-  const forms = (c: string) => [...new Set([c, short(c)])];
-  const sel = (c: string, neg: boolean) =>
-    forms(c)
-      .flatMap((f) => [`[fill="${f}"]`, `[stroke="${f}"]`])
-      .map((a) => (neg ? `:not(${a})` : a));
+  // Colour isolation and hiding: each preview path carries its layer colour in data-c, so
+  // gradient fills match too.
   const layerCss = $derived.by(() => {
     let css = "";
-    if (app.hover) css += `.vec svg > *${sel(app.hover, true).join("")}:not(defs){opacity:.12}`;
-    if (app.hidden.length) css += app.hidden.flatMap((c) => sel(c, false).map((a) => `.vec svg ${a}`)).join(",") + "{visibility:hidden}";
+    if (app.hover)
+      css +=
+        `.vec svg [data-c]:not([data-c="${app.hover}"]){opacity:.12}` +
+        `.vec svg [data-c="${app.hover}"]{stroke:var(--acc);stroke-width:1.5px;vector-effect:non-scaling-stroke}`;
+    if (app.hidden.length) css += app.hidden.map((c) => `.vec svg [data-c="${c}"]`).join(",") + "{visibility:hidden}";
     return css;
   });
 
@@ -113,6 +121,8 @@
   const showVec = $derived(app.result && view !== "original");
   const pixelated = $derived(z >= 3);
 </script>
+
+<svelte:window onkeydown={zoomKeys} />
 
 <div
   class="viewport"
@@ -180,10 +190,10 @@
   {/if}
 
   <div class="zoom" role="group" aria-label="Zoom" onpointerdown={(e) => e.stopPropagation()}>
-    <button class="btn ghost icon-only" title={t.zoomOut} aria-label={t.zoomOut} onclick={() => zoomAt(z / 1.25)}><Icon name="minus" /></button>
-    <button class="btn ghost" class:on={fitted} onclick={fit}>{t.zoomFit}</button>
-    <button class="btn ghost tnum" title={t.zoomActual} onclick={() => zoomAt(1)}>{num(Math.round(z * 100))} %</button>
-    <button class="btn ghost icon-only" title={t.zoomIn} aria-label={t.zoomIn} onclick={() => zoomAt(z * 1.25)}><Icon name="plus" /></button>
+    <button class="btn ghost icon-only" title="{t.zoomOut} (Ctrl+−)" aria-label={t.zoomOut} onclick={() => zoomAt(z / 1.25)}><Icon name="minus" /></button>
+    <button class="btn ghost" class:on={fitted} title="{t.zoomFit} (Ctrl+0)" onclick={fit}>{t.zoomFit}</button>
+    <button class="btn ghost tnum" title="{t.zoomActual} (Ctrl+1)" onclick={() => zoomAt(1)}>{num(Math.round(z * 100))} %</button>
+    <button class="btn ghost icon-only" title="{t.zoomIn} (Ctrl+=)" aria-label={t.zoomIn} onclick={() => zoomAt(z * 1.25)}><Icon name="plus" /></button>
   </div>
 </div>
 
