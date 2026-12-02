@@ -522,9 +522,22 @@ pub fn segment(f: &[Feat], w: usize, h: usize, pal: &[Feat], o: &SegOpts) -> Seg
     let (mut label, mut own, mut partner) = initial_labels(f, w, h, pal, o.tau);
     smooth(f, w, h, pal, o, &mut label, &mut own, &mut partner);
     rescue_ridges(w, h, pal, &mut label, &mut own, &mut partner);
+    finish(label, own, partner, w, h, pal, o.min_area)
+}
+
+/// Merges small regions, then numbers the final ones.
+fn finish(
+    mut label: Vec<u16>,
+    mut own: Vec<f32>,
+    mut partner: Vec<u16>,
+    w: usize,
+    h: usize,
+    pal: &[Feat],
+    min_area: u32,
+) -> Seg {
     let (region, nreg, _) = regions_of(&label, w, h, pal);
     let before = label.clone();
-    merge_small(&mut label, &region, nreg, w, h, pal, o.min_area);
+    merge_small(&mut label, &region, nreg, w, h, pal, min_area);
     for i in 0..label.len() {
         if label[i] != before[i] {
             own[i] = 1.0;
@@ -547,6 +560,90 @@ pub fn segment(f: &[Feat], w: usize, h: usize, pal: &[Feat], o: &SegOpts) -> Seg
         diag,
         regions,
     }
+}
+
+/// Splits regions along closed edges much sharper than the colour changes inside them, and
+/// gives each detached piece its own colour (its mean). A flat shape whose colour is close to
+/// part of a gradient (a mountain against a sunset sky) otherwise shares one palette colour,
+/// hence one region, with that part of the sky; once split, the gradient stage puts the sky
+/// piece back into the sky. `step` is the jump between neighbours that counts as an edge.
+pub fn split_by_edges(f: &[Feat], seg: Seg, pal: &mut Vec<Feat>, step: f32, min_area: u32) -> Seg {
+    let (w, h, n) = (seg.w, seg.h, seg.w * seg.h);
+    let (reg, s2) = (&seg.region, step * step);
+    let mut d = Dsu::new(n);
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if x + 1 < w && reg[i] == reg[i + 1] && fdist2(&f[i], &f[i + 1]) < s2 {
+                d.union(i as u32, i as u32 + 1);
+            }
+            if y + 1 < h && reg[i] == reg[i + w] && fdist2(&f[i], &f[i + w]) < s2 {
+                d.union(i as u32, (i + w) as u32);
+            }
+        }
+    }
+    let root: Vec<u32> = (0..n as u32).map(|i| d.find(i)).collect();
+    let mut area = vec![0u32; n];
+    for &r in &root {
+        area[r as usize] += 1;
+    }
+    let big = |r: u32| area[r as usize] >= min_area.max(16);
+    let mut sum: HashMap<u32, [f64; 4]> = HashMap::new();
+    // Pixels whose four neighbours are in the same piece: JPEG ringing closes thin slivers
+    // along edges, which have almost none.
+    let mut core: HashMap<u32, u32> = HashMap::new();
+    for (i, &r) in root.iter().enumerate() {
+        if big(r) {
+            let s = sum.entry(r).or_default();
+            for k in 0..4 {
+                s[k] += f[i][k] as f64;
+            }
+            let (x, y) = (i % w, i / w);
+            if x > 0
+                && x + 1 < w
+                && y > 0
+                && y + 1 < h
+                && [i - 1, i + 1, i - w, i + w].iter().all(|&j| root[j] == r)
+            {
+                *core.entry(r).or_default() += 1;
+            }
+        }
+    }
+    let mean = |r: u32| -> Feat { sum[&r].map(|v| (v / area[r as usize] as f64) as f32) };
+    // Largest piece of each region keeps the region's colour.
+    let mut main = vec![u32::MAX; seg.regions.len()];
+    for &r in sum.keys() {
+        let m = &mut main[reg[r as usize] as usize];
+        if *m == u32::MAX || area[r as usize] > area[*m as usize] {
+            *m = r;
+        }
+    }
+    let mut new_label: HashMap<u32, u16> = HashMap::new();
+    let mut pieces: Vec<u32> = sum.keys().copied().collect();
+    pieces.sort_unstable();
+    for r in pieces {
+        let m = main[reg[r as usize] as usize];
+        let solid = core.get(&r).is_some_and(|&c| c >= 24);
+        if r != m && solid && pal.len() < 4096 && fdist2(&mean(r), &mean(m)) >= 1e-4 {
+            new_label.insert(r, pal.len() as u16);
+            pal.push(mean(r));
+        }
+    }
+    if new_label.is_empty() {
+        return seg;
+    }
+    let Seg {
+        mut label,
+        own,
+        partner,
+        ..
+    } = seg;
+    for (i, r) in root.iter().enumerate() {
+        if let Some(&l) = new_label.get(r) {
+            label[i] = l;
+        }
+    }
+    finish(label, own, partner, w, h, pal, min_area)
 }
 
 #[cfg(test)]

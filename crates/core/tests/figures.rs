@@ -330,7 +330,12 @@ fn flat_peak_beside_a_gradient_keeps_its_colour() {
             [c.red(), c.green(), c.blue(), c.alpha()]
         })
         .collect();
-    let doc = run(Raster::from_rgba8(w, h, &px));
+    let src = Raster::from_rgba8(w, h, &px);
+    let doc = run(src.clone());
+    // The mountains share their colour with a band of the sky: they used to melt into it.
+    let wrong =
+        vectorr_core::metrics::wrong_area(&src, &vectorr_core::render::render_raster(&doc, None));
+    assert!(wrong < 1.5, "{wrong:.2} % of the image wrongly coloured");
     let snow = [0xf2u8, 0xd7, 0xe6];
     assert!(
         doc.palette

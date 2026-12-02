@@ -54,6 +54,7 @@ struct Row {
     ms: f64,
     ssim: f64,
     de: f64,
+    bad: f64,
     nodes: usize,
     bytes: usize,
 }
@@ -72,13 +73,18 @@ fn measure(
             ms,
             ssim: f64::NAN,
             de: f64::NAN,
+            bad: f64::NAN,
             nodes: 0,
             bytes: 0,
         };
     };
     let r = rasterize_svg(&text, src.w, src.h);
-    let (ssim, de) = r.map_or((f64::NAN, f64::NAN), |r| {
-        (metrics::ssim(src, &r), metrics::mean_delta_e(src, &r))
+    let (ssim, de, bad) = r.map_or((f64::NAN, f64::NAN, f64::NAN), |r| {
+        (
+            metrics::ssim(src, &r),
+            metrics::mean_delta_e(src, &r),
+            metrics::wrong_area(src, &r),
+        )
     });
     Row {
         image: image.into(),
@@ -86,6 +92,7 @@ fn measure(
         ms,
         ssim,
         de,
+        bad,
         nodes: count_nodes(&text),
         bytes: text.len(),
     }
@@ -190,17 +197,17 @@ fn main() {
         }
     }
 
-    println!("| image | outil | ms | SSIM | ΔE | nœuds | octets |");
-    println!("|---|---|---:|---:|---:|---:|---:|");
+    println!("| image | outil | ms | SSIM | ΔE | faux % | nœuds | octets |");
+    println!("|---|---|---:|---:|---:|---:|---:|---:|");
     for r in &rows {
         println!(
-            "| {} | {} | {:.0} | {:.4} | {:.2} | {} | {} |",
-            r.image, r.tool, r.ms, r.ssim, r.de, r.nodes, r.bytes
+            "| {} | {} | {:.0} | {:.4} | {:.2} | {:.2} | {} | {} |",
+            r.image, r.tool, r.ms, r.ssim, r.de, r.bad, r.nodes, r.bytes
         );
     }
     println!();
-    println!("| outil | SSIM moyen | ΔE moyen | nœuds total | ms total |");
-    println!("|---|---:|---:|---:|---:|");
+    println!("| outil | SSIM moyen | ΔE moyen | faux % moyen | nœuds total | ms total |");
+    println!("|---|---:|---:|---:|---:|---:|");
     for tool in ["vectorr", "vtracer", "ancien"] {
         let v: Vec<&Row> = rows
             .iter()
@@ -211,9 +218,10 @@ fn main() {
         }
         let n = v.len() as f64;
         println!(
-            "| {tool} | {:.4} | {:.2} | {} | {:.0} |",
+            "| {tool} | {:.4} | {:.2} | {:.2} | {} | {:.0} |",
             v.iter().map(|r| r.ssim).sum::<f64>() / n,
             v.iter().map(|r| r.de).sum::<f64>() / n,
+            v.iter().map(|r| r.bad).sum::<f64>() / n,
             v.iter().map(|r| r.nodes).sum::<usize>(),
             v.iter().map(|r| r.ms).sum::<f64>()
         );

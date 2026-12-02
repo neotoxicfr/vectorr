@@ -6,7 +6,7 @@ use crate::fit::{FitOpts, fit_all, loop_path, loop_path_with, offset_segs, prim_
 use crate::gradient::{self, GradOpts};
 use crate::palette::{Feat, PaletteOpts, Purity, estimate, purity};
 use crate::raster::Raster;
-use crate::segment::{Seg, SegOpts, segment};
+use crate::segment::{Seg, SegOpts, segment, split_by_edges};
 use crate::topo::{OUT, Topo, build};
 use crate::tune::tune;
 use crate::{Error, color};
@@ -281,7 +281,7 @@ impl Session {
         if self.segmented.as_ref().is_none_or(|g| g.key != seg_key) {
             c.step(Stage::Palette)?;
             let d = s.detail;
-            let pal: Vec<Feat> = match &s.colors {
+            let mut pal: Vec<Feat> = match &s.colors {
                 // At most 256 distinct colours: segmentation cost grows with the palette and
                 // colour numbers are 16-bit.
                 Colors::Fixed(list) if !list.is_empty() => {
@@ -337,6 +337,13 @@ impl Session {
                 .round() as u32,
             };
             let mut seg = segment(&p.feat, w, h, &pal, &so);
+            // A flat shape close in colour to part of a gradient shares its palette colour:
+            // cut it out along its edge (photos have colours enough; a chosen palette is kept).
+            if s.gradients && !photo && s.colors == Colors::Auto {
+                let step = ((p.purity.tau - 0.04) * tune("seg.edge_tau", 2.0) as f32)
+                    .max(tune("seg.edge", 0.025) as f32);
+                seg = split_by_edges(&p.feat, seg, &mut pal, step, so.min_area);
+            }
             let (region, nreg, paint, reg_label) = if s.gradients {
                 let noise = p.purity.tau * 100.0 * 0.5;
                 let m = gradient::merge(

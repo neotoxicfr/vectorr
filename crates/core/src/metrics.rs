@@ -133,6 +133,28 @@ pub fn mean_delta_e(a: &Raster, b: &Raster) -> f64 {
     s / a.len().max(1) as f64
 }
 
+/// Share of the image, in %, lying inside a wrongly coloured area: ΔE averaged over the SSIM
+/// window above 4 (twice the just-noticeable difference). Edges placed a pixel off do not count; a lost or recoloured shape does,
+/// even when it moves the image-wide means very little.
+pub fn wrong_area(a: &Raster, b: &Raster) -> f64 {
+    assert_eq!((a.w, a.h), (b.w, b.h), "wrong_area: sizes differ");
+    let de: Vec<f32> =
+        a.px.par_iter()
+            .zip(&b.px)
+            .map(|(&p, &q)| {
+                delta_e(
+                    linear_to_oklab(over_white(p)),
+                    linear_to_oklab(over_white(q)),
+                )
+            })
+            .collect();
+    let bad = blur(&de, a.w as usize, a.h as usize)
+        .iter()
+        .filter(|&&v| v > 4.0)
+        .count();
+    100.0 * bad as f64 / a.len().max(1) as f64
+}
+
 /// All three measures of `doc` against `src` (rendered at source size).
 pub fn fidelity(src: &Raster, doc: &VectorDoc) -> Fidelity {
     let r = render_raster(doc, None);

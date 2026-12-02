@@ -724,22 +724,7 @@ fn deviation(c: &kurbo::CubicBez, span: &[Point]) -> f64 {
 /// if that follows the samples within `tol`, else by straight segments through the samples
 /// (Douglas–Peucker within half the tolerance).
 fn repair(c: kurbo::CubicBez, span: &[Point], tol: f64, out: &mut Vec<PathSeg>) {
-    let ch = c.p3 - c.p0;
-    let len = ch.hypot();
-    let handle = |h: Vec2| -> Vec2 {
-        let l = h.hypot();
-        if l < 1e-9 || h.dot(ch) <= 0.0 {
-            ch / 3.0
-        } else {
-            h * ((len / 3.0).min(l) / l)
-        }
-    };
-    let short = kurbo::CubicBez::new(
-        c.p0,
-        c.p0 + handle(c.p1 - c.p0),
-        c.p3 - handle(c.p3 - c.p2),
-        c.p3,
-    );
+    let short = short_handles(c);
     if deviation(&short, span) <= tol {
         out.push(snap_line(PathSeg::Cubic(short), tol));
         return;
@@ -766,6 +751,26 @@ fn repair(c: kurbo::CubicBez, span: &[Point], tol: f64, out: &mut Vec<PathSeg>) 
     for w in pts.windows(2) {
         out.push(PathSeg::Line(Line::new(w[0], w[1])));
     }
+}
+
+/// The same cubic with handles pointing forward and no longer than a third of the chord.
+fn short_handles(c: kurbo::CubicBez) -> kurbo::CubicBez {
+    let ch = c.p3 - c.p0;
+    let len = ch.hypot();
+    let handle = |h: Vec2| -> Vec2 {
+        let l = h.hypot();
+        if l < 1e-9 || h.dot(ch) <= 0.0 {
+            ch / 3.0
+        } else {
+            h * ((len / 3.0).min(l) / l)
+        }
+    };
+    kurbo::CubicBez::new(
+        c.p0,
+        c.p0 + handle(c.p1 - c.p0),
+        c.p3 - handle(c.p3 - c.p2),
+        c.p3,
+    )
 }
 
 /// Fits one corner-free run of samples (end points kept exactly).
@@ -1056,6 +1061,19 @@ pub fn offset_segs(segs: &[PathSeg], d: f64) -> Vec<PathSeg> {
         let j = out[k - 1].end().midpoint(out[k].start());
         set_end(&mut out[k - 1], j);
         set_start(&mut out[k], j);
+    }
+    // Moving the ends of a very short cubic can turn it back on itself.
+    for s in &mut out {
+        if let PathSeg::Cubic(c) = *s
+            && backtrack(&c) > 0.1
+        {
+            let short = short_handles(c);
+            *s = if backtrack(&short) > 0.1 {
+                PathSeg::Line(Line::new(c.p0, c.p3))
+            } else {
+                PathSeg::Cubic(short)
+            };
+        }
     }
     out
 }

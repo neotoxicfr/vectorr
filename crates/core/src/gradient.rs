@@ -549,22 +549,23 @@ pub fn ramp_edges(
                 continue;
             }
             let rj = region[j];
-            // (ramp group, flat group, flat label) on the two sides of this pixel's edge.
-            let (ramp, flat_lab, ramp_side) = if is_ramp(ri) && flat(rj) {
-                (ri, label[rj as usize], true)
-            } else if flat(ri) && is_ramp(rj) {
-                (rj, label[ri as usize], false)
-            } else {
+            // At least one side is a ramp; between two flat groups the segmentation already
+            // knows the mix.
+            let known = |r: u32| is_ramp(r) || flat(r);
+            if ri == rj || !(is_ramp(ri) || is_ramp(rj)) || !known(ri) || !known(rj) {
+                continue;
+            }
+            // Colour of each side at this pixel: the ramp there, or the flat colour.
+            let side = |r: u32| -> Option<[f32; 3]> {
+                match &paint[r as usize] {
+                    None => Some(lab_of(&pal[label[r as usize] as usize])),
+                    Some(p) => eval(p, x as f64 + 0.5, y as f64 + 0.5),
+                }
+            };
+            let (Some(c), Some(pf)) = (side(ri), side(rj)) else {
                 continue;
             };
-            let Some(c) = paint[ramp as usize]
-                .as_ref()
-                .and_then(|p| eval(p, x as f64 + 0.5, y as f64 + 0.5))
-            else {
-                continue;
-            };
-            let p = &pal[flat_lab as usize];
-            let (pf, v) = ([p[0], p[1], p[2]], lab_of(&f[i]));
+            let v = lab_of(&f[i]);
             let d = [0, 1, 2].map(|k| c[k] - pf[k]);
             let dd: f32 = d.iter().map(|x| x * x).sum();
             if dd < (3.0 * max_res) * (3.0 * max_res) {
@@ -582,12 +583,7 @@ pub fn ramp_edges(
                 continue;
             }
             // Coverage of this pixel's own side, the partner is the other side's label.
-            let (own, partner) = if ramp_side {
-                (a, flat_lab)
-            } else {
-                (1.0 - a, seg.label[j])
-            };
-            upd.push((i, own, partner));
+            upd.push((i, a, seg.label[j]));
             break;
         }
     }
