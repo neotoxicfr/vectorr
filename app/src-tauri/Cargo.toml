@@ -1,0 +1,23 @@
+[package]
+name = "vectorr-app"
+description = "Vectorr desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "vectorr_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
+serde = { version = "1", features = ["derive"] }
+vectorr-core = { path = "../../crates/core" }
+image = { version = "0.25.10", default-features = false, features = ["png"] }

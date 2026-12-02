@@ -1,0 +1,385 @@
+//! Vectorr desktop app: Tauri commands around `vectorr-core`.
+//!
+//! Vectorising runs on a background thread. Every new request cancels the previous one, so
+//! moving a slider never queues work. Large images first get a quick result on a reduced copy
+//! (`preview: true`), then the full-resolution one.
+
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::ipc::Response;
+use tauri::{AppHandle, Emitter, State};
+use vectorr_core::{
+    Background, Colors, Control, Mode, Raster, Refine, Session, Settings, Stacking, Stage,
+    VectorDoc, decode, export::svg, fidelity,
+};
+
+/// Images above this many pixels get a reduced preview first.
+const PREVIEW_PIXELS: u64 = 1_500_000;
+const PREVIEW_SIDE: u32 = 1200;
+
+struct Loaded {
+    name: String,
+    full: Arc<Mutex<Session>>,
+    preview: Option<Arc<Mutex<Session>>>,
+}
+
+#[derive(Default)]
+struct AppState {
+    img: Mutex<Option<Loaded>>,
+    job: AtomicU64,
+    cancel: Mutex<Option<Arc<AtomicBool>>>,
+    last: Arc<Mutex<Option<VectorDoc>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum ColorsDto {
+    Auto,
+    Max { n: u16 },
+    Fixed { list: Vec<String> },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsDto {
+    mode: String,
+    detail: f32,
+    colors: ColorsDto,
+    smoothness: f32,
+    corners: f32,
+    gradients: bool,
+    refine: String,
+    remove_background: bool,
+    stacked: bool,
+}
+
+fn parse_hex(s: &str) -> Option<[u8; 3]> {
+    let s = s.trim_start_matches('#');
+    if s.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(s, 16).ok()?;
+    Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+}
+
+fn hex(c: [u8; 4]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+impl SettingsDto {
+    fn to_core(&self) -> Settings {
+        Settings {
+            mode: match self.mode.as_str() {
+                "illustration" => Mode::Illustration,
+                "photo" => Mode::Photo,
+                "pixelart" => Mode::PixelArt,
+                "lineart" => Mode::LineArt,
+                _ => Mode::Auto,
+            },
+            detail: self.detail.clamp(0.0, 1.0),
+            colors: match &self.colors {
+                ColorsDto::Auto => Colors::Auto,
+                ColorsDto::Max { n } => Colors::Max((*n).clamp(1, 256)),
+                ColorsDto::Fixed { list } => {
+                    Colors::Fixed(list.iter().filter_map(|h| parse_hex(h)).collect())
+                }
+            },
+            smoothness: self.smoothness.clamp(0.0, 1.0),
+            corners: self.corners.clamp(0.0, 1.0),
+            gradients: self.gradients,
+            refine: match self.refine.as_str() {
+                "off" => Refine::Off,
+                "best" => Refine::Best,
+                _ => Refine::Fast,
+            },
+            background: if self.remove_background {
+                Background::Remove
+            } else {
+                Background::Keep
+            },
+            stacking: if self.stacked {
+                Stacking::Stacked
+            } else {
+                Stacking::Cutouts
+            },
+            max_side: None,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImageInfo {
+    name: String,
+    w: u32,
+    h: u32,
+    has_alpha: bool,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ResultEvt {
+    job: u64,
+    preview: bool,
+    svg: String,
+    shapes: usize,
+    nodes: usize,
+    colors: usize,
+    millis: u64,
+    bytes: usize,
+    palette: Vec<String>,
+}
+
+#[derive(Serialize, Clone)]
+struct ProgressEvt {
+    job: u64,
+    stage: &'static str,
+    preview: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct FidelityEvt {
+    job: u64,
+    ssim: f64,
+    delta_e: f64,
+}
+
+#[derive(Serialize, Clone)]
+struct ErrorEvt {
+    job: u64,
+    message: String,
+}
+
+fn load(state: &AppState, name: String, src: Raster) -> ImageInfo {
+    let info = ImageInfo {
+        name: name.clone(),
+        w: src.w,
+        h: src.h,
+        has_alpha: src.has_alpha(),
+    };
+    let preview = ((src.w as u64 * src.h as u64) > PREVIEW_PIXELS)
+        .then(|| Arc::new(Mutex::new(Session::new(src.fit_within(PREVIEW_SIDE)))));
+    *state.img.lock().expect("state") = Some(Loaded {
+        name,
+        full: Arc::new(Mutex::new(Session::new(src))),
+        preview,
+    });
+    *state.last.lock().expect("state") = None;
+    info
+}
+
+#[tauri::command]
+fn open_path(state: State<'_, AppState>, path: String) -> Result<ImageInfo, String> {
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let p = std::path::Path::new(&path);
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_lowercase);
+    let src = decode(&bytes, ext.as_deref()).map_err(|e| e.to_string())?;
+    let name = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image")
+        .to_string();
+    Ok(load(&state, name, src))
+}
+
+/// Image from RGBA bytes (clipboard paste), `w × h × 4` bytes.
+#[tauri::command]
+fn open_rgba(
+    state: State<'_, AppState>,
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+) -> Result<ImageInfo, String> {
+    if rgba.len() != w as usize * h as usize * 4 || w == 0 || h == 0 {
+        return Err("invalid image data".into());
+    }
+    Ok(load(
+        &state,
+        "collage".into(),
+        Raster::from_rgba8(w, h, &rgba),
+    ))
+}
+
+/// The loaded image as PNG (for display: the webview cannot show every input format).
+#[tauri::command]
+fn source_png(state: State<'_, AppState>) -> Result<Response, String> {
+    let guard = state.img.lock().expect("state");
+    let img = guard.as_ref().ok_or("no image")?;
+    let full = img.full.lock().expect("session");
+    let src = full.source();
+    let mut out = Vec::new();
+    let enc = image::codecs::png::PngEncoder::new_with_quality(
+        &mut out,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::Sub,
+    );
+    image::ImageEncoder::write_image(
+        enc,
+        &src.to_rgba8(),
+        src.w,
+        src.h,
+        image::ExtendedColorType::Rgba8,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(Response::new(out))
+}
+
+fn stage_name(s: Stage) -> &'static str {
+    match s {
+        Stage::Prepare => "prepare",
+        Stage::Palette => "palette",
+        Stage::Segment => "segment",
+        Stage::Trace => "trace",
+        Stage::Fit => "fit",
+        Stage::Done => "done",
+    }
+}
+
+fn result_evt(job: u64, preview: bool, doc: &VectorDoc) -> ResultEvt {
+    let text = svg::write(doc, true);
+    ResultEvt {
+        job,
+        preview,
+        bytes: text.len(),
+        svg: text,
+        shapes: doc.stats.shapes,
+        nodes: doc.stats.nodes,
+        colors: doc.stats.colors,
+        millis: doc.stats.millis,
+        palette: doc.palette.iter().map(|&c| hex(c)).collect(),
+    }
+}
+
+/// Starts vectorising with `settings`; returns the job number. Results arrive as events.
+#[tauri::command]
+fn vectorize(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: SettingsDto,
+) -> Result<u64, String> {
+    let (full, preview) = {
+        let guard = state.img.lock().expect("state");
+        let img = guard.as_ref().ok_or("no image")?;
+        (img.full.clone(), img.preview.clone())
+    };
+    let job = state.job.fetch_add(1, Ordering::SeqCst) + 1;
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Some(prev) = state.cancel.lock().expect("state").replace(cancel.clone()) {
+        prev.store(true, Ordering::Relaxed);
+    }
+    let last = state.last.clone();
+    let s = settings.to_core();
+    std::thread::spawn(move || {
+        let ctl = |preview: bool| {
+            let app = app.clone();
+            Control {
+                cancel: cancel.clone(),
+                progress: Box::new(move |st| {
+                    let _ = app.emit(
+                        "progress",
+                        ProgressEvt {
+                            job,
+                            stage: stage_name(st),
+                            preview,
+                        },
+                    );
+                }),
+            }
+        };
+        if let Some(p) = preview {
+            let r = p.lock().expect("session").run(&s, &ctl(true));
+            match r {
+                Ok(doc) => {
+                    let _ = app.emit("result", result_evt(job, true, &doc));
+                }
+                Err(vectorr_core::Error::Cancelled) => return,
+                Err(e) => {
+                    let _ = app.emit(
+                        "failed",
+                        ErrorEvt {
+                            job,
+                            message: e.to_string(),
+                        },
+                    );
+                    return;
+                }
+            }
+        }
+        let mut session = full.lock().expect("session");
+        match session.run(&s, &ctl(false)) {
+            Ok(doc) => {
+                let _ = app.emit("result", result_evt(job, false, &doc));
+                if !cancel.load(Ordering::Relaxed) {
+                    let f = fidelity(session.source(), &doc);
+                    let _ = app.emit(
+                        "fidelity",
+                        FidelityEvt {
+                            job,
+                            ssim: f.ssim,
+                            delta_e: f.delta_e,
+                        },
+                    );
+                }
+                *last.lock().expect("state") = Some(doc);
+            }
+            Err(vectorr_core::Error::Cancelled) => {}
+            Err(e) => {
+                let _ = app.emit(
+                    "failed",
+                    ErrorEvt {
+                        job,
+                        message: e.to_string(),
+                    },
+                );
+            }
+        }
+    });
+    Ok(job)
+}
+
+#[tauri::command]
+fn cancel(state: State<'_, AppState>) {
+    if let Some(c) = state.cancel.lock().expect("state").as_ref() {
+        c.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Saves the last full result. `format`: "svg" (readable) or "svg-compact".
+#[tauri::command]
+fn save(state: State<'_, AppState>, path: String, format: String) -> Result<(), String> {
+    let guard = state.last.lock().expect("state");
+    let doc = guard.as_ref().ok_or("nothing to save yet")?;
+    let bytes = match format.as_str() {
+        "svg-compact" => svg::write(doc, true).into_bytes(),
+        _ => svg::write(doc, false).into_bytes(),
+    };
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())
+}
+
+/// Name of the loaded image (for the default file name when saving).
+#[tauri::command]
+fn image_name(state: State<'_, AppState>) -> Option<String> {
+    state
+        .img
+        .lock()
+        .expect("state")
+        .as_ref()
+        .map(|i| i.name.clone())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(AppState::default())
+        .invoke_handler(tauri::generate_handler![
+            open_path, open_rgba, source_png, vectorize, cancel, save, image_name
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Vectorr");
+}
