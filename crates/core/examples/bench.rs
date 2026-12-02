@@ -130,7 +130,7 @@ fn main() {
     if let Ok(rd) = std::fs::read_dir(root.join("corpus/real")) {
         for e in rd.flatten() {
             let p = e.path();
-            if p.is_file() {
+            if p.is_file() && p.extension().is_some_and(|x| x != "md") {
                 inputs.push((p.file_stem().unwrap().to_string_lossy().to_string(), p));
             }
         }

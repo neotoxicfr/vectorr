@@ -996,31 +996,117 @@ pub fn push_seg(path: &mut BezPath, s: PathSeg) {
 
 /// Builds the path of one loop from fitted curves.
 pub fn loop_path(path: &mut BezPath, parts: &[(u32, bool)], fitted: &[Vec<PathSeg>]) {
-    let mut started = false;
-    for &(ci, rev) in parts {
-        let segs = &fitted[ci as usize];
-        if rev {
-            for s in segs.iter().rev() {
-                let r = s.reverse();
-                if !started {
-                    path.move_to(r.start());
-                    started = true;
-                }
-                push_seg(path, r);
-            }
+    loop_path_with(path, parts, |ci| {
+        (std::borrow::Cow::Borrowed(&fitted[ci as usize][..]), false)
+    });
+}
+
+fn set_start(s: &mut PathSeg, p: Point) {
+    match s {
+        PathSeg::Line(l) => l.p0 = p,
+        PathSeg::Quad(q) => q.p0 = p,
+        PathSeg::Cubic(c) => c.p0 = p,
+    }
+}
+
+fn set_end(s: &mut PathSeg, p: Point) {
+    match s {
+        PathSeg::Line(l) => l.p1 = p,
+        PathSeg::Quad(q) => q.p2 = p,
+        PathSeg::Cubic(c) => c.p3 = p,
+    }
+}
+
+/// Segments moved by `d` along their right-hand normal (the side of [`Curve::right`] when
+/// `d > 0`). Control points move with the normal at their end (Tiller–Hanson), which is
+/// close enough for the half-pixel shifts used here; segments still meet (average shift).
+pub fn offset_segs(segs: &[PathSeg], d: f64) -> Vec<PathSeg> {
+    let normal = |v: Vec2| {
+        let l = v.hypot();
+        if l < 1e-12 {
+            Vec2::ZERO
         } else {
-            for s in segs {
-                if !started {
-                    path.move_to(s.start());
-                    started = true;
-                }
-                push_seg(path, *s);
+            Vec2::new(-v.y, v.x) * (d / l)
+        }
+    };
+    let tan = |a: Point, b: Point, c: Point| if a.distance(b) > 1e-9 { b - a } else { c - a };
+    let mut out: Vec<PathSeg> = segs
+        .iter()
+        .map(|s| match *s {
+            PathSeg::Line(l) => {
+                let n = normal(l.p1 - l.p0);
+                PathSeg::Line(kurbo::Line::new(l.p0 + n, l.p1 + n))
             }
+            PathSeg::Quad(q) => {
+                let (n0, n1) = (normal(q.p1 - q.p0), normal(q.p2 - q.p1));
+                let nm = normal(q.p2 - q.p0);
+                PathSeg::Quad(kurbo::QuadBez::new(q.p0 + n0, q.p1 + nm, q.p2 + n1))
+            }
+            PathSeg::Cubic(c) => {
+                let n0 = normal(tan(c.p0, c.p1, c.p2));
+                let n1 = normal(-tan(c.p3, c.p2, c.p1));
+                PathSeg::Cubic(kurbo::CubicBez::new(
+                    c.p0 + n0,
+                    c.p1 + n0,
+                    c.p2 + n1,
+                    c.p3 + n1,
+                ))
+            }
+        })
+        .collect();
+    for k in 1..out.len() {
+        let j = out[k - 1].end().midpoint(out[k].start());
+        set_end(&mut out[k - 1], j);
+        set_start(&mut out[k], j);
+    }
+    out
+}
+
+/// [`loop_path`] with the segments of each curve given by `seg_of`, with whether they were
+/// shifted ([`offset_segs`]). Where a shifted curve meets one that is not, both keep the
+/// original junction point (the shift tapers off there).
+pub fn loop_path_with<'a>(
+    path: &mut BezPath,
+    parts: &[(u32, bool)],
+    seg_of: impl Fn(u32) -> (std::borrow::Cow<'a, [PathSeg]>, bool),
+) {
+    let mut runs: Vec<(Vec<PathSeg>, bool)> = parts
+        .iter()
+        .map(|&(ci, rev)| {
+            let (segs, shifted) = seg_of(ci);
+            let v: Vec<PathSeg> = if rev {
+                segs.iter().rev().map(|s| s.reverse()).collect()
+            } else {
+                segs.to_vec()
+            };
+            (v, shifted)
+        })
+        .filter(|r| !r.0.is_empty())
+        .collect();
+    let n = runs.len();
+    if n == 0 {
+        return;
+    }
+    if runs.iter().any(|r| r.1) {
+        for i in 0..n {
+            let k = (i + 1) % n;
+            let (end, start) = (runs[i].0.last().unwrap().end(), runs[k].0[0].start());
+            let j = match (runs[i].1, runs[k].1) {
+                (true, true) => end.midpoint(start),
+                (true, false) => start,
+                _ => end,
+            };
+            set_end(runs[i].0.last_mut().unwrap(), j);
+            set_start(&mut runs[k].0[0], j);
         }
     }
-    if started {
-        path.close_path();
+    path.move_to(runs[0].0[0].start());
+    for (segs, _) in &runs {
+        for s in segs {
+            push_seg(path, *s);
+        }
     }
+    path.close_path();
 }
 
 #[cfg(test)]

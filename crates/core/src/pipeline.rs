@@ -2,7 +2,7 @@
 //! slider only recomputes the stages it affects.
 
 use crate::doc::{Paint, Shape, Stroke, VectorDoc};
-use crate::fit::{FitOpts, fit_all, loop_path, prim_segs, push_seg};
+use crate::fit::{FitOpts, fit_all, loop_path, loop_path_with, offset_segs, prim_segs, push_seg};
 use crate::gradient::{self, GradOpts};
 use crate::palette::{Feat, PaletteOpts, Purity, estimate, purity};
 use crate::raster::Raster;
@@ -12,6 +12,7 @@ use crate::tune::tune;
 use crate::{Error, color};
 use kurbo::{Affine, BezPath, ParamCurve, Point, Vec2};
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -532,6 +533,25 @@ fn assemble(
         p.apply_affine(Affine::translate(o));
         Some((p, wd))
     };
+    // Stacked mode: where two shapes meet, the one drawn first runs half a pixel under the
+    // other. Abutting anti-aliased edges otherwise let what lies below show through as a thin
+    // line along every shared boundary (each edge covers its pixel only in part).
+    let area = |r: usize| g.topo.regions[r].loops.first().map_or(0.0, |l| l.area);
+    let opaque = |r: usize| g.paint[r].is_some() || g.pal[g.reg_label[r] as usize][3] >= 0.99;
+    let under = |r: usize, ci: u32| -> Option<f64> {
+        let c = &g.topo.curves[ci as usize];
+        let (o, sign) = if c.left == r as u32 {
+            (c.right, 1.0)
+        } else {
+            (c.left, -1.0)
+        };
+        if s.stacking != Stacking::Stacked || o == OUT {
+            return None;
+        }
+        let o_ = o as usize;
+        let later = area(o_) < area(r) || (area(o_) == area(r) && o_ > r);
+        (later && !hidden[o_] && opaque(r) && opaque(o_)).then_some(sign * 0.5)
+    };
     let mut items: Vec<(f64, usize, Vec<u32>, Shape)> = (0..nreg)
         .into_par_iter()
         .filter(|&r| !hidden[r])
@@ -539,7 +559,13 @@ fn assemble(
             let loops = &g.topo.regions[r].loops;
             let outer = loops.first()?;
             let mut path = BezPath::new();
-            loop_path(&mut path, &outer.parts, &curves.segs);
+            loop_path_with(&mut path, &outer.parts, |ci| {
+                let segs = &curves.segs[ci as usize];
+                match under(r, ci) {
+                    Some(d) => (Cow::Owned(offset_segs(segs, d)), true),
+                    None => (Cow::Borrowed(&segs[..]), false),
+                }
+            });
             let mut holes = 0;
             for lp in &loops[1..] {
                 if s.stacking == Stacking::Cutouts || hole_has_hidden(r, lp) {
