@@ -67,6 +67,7 @@ fn initial_labels(
         })
         .collect();
     let tau2 = tau * tau;
+    let sharp2 = (2.0 * tau).max(0.1).powi(2);
     let res: Vec<(u16, f32, u16)> = (0..f.len())
         .into_par_iter()
         .map(|i| {
@@ -92,24 +93,45 @@ fn initial_labels(
             }
             let v = &f[i];
             let mut best = (d1, lab, 1.0f32, NO_PARTNER);
+            // `penalty` > 1 makes a pair harder to accept (residual counted larger).
+            let mut try_pair = |la: u16, lb: u16, penalty: f32| {
+                let (ca, cb) = (&pal[la as usize], &pal[lb as usize]);
+                let ab: Feat = std::array::from_fn(|k| ca[k] - cb[k]);
+                let l2: f32 = ab.iter().map(|t| t * t).sum();
+                if l2 <= 1e-12 {
+                    return;
+                }
+                let t = ((0..4).map(|k| (v[k] - cb[k]) * ab[k]).sum::<f32>() / l2).clamp(0.0, 1.0);
+                let m: Feat = std::array::from_fn(|k| cb[k] + t * ab[k]);
+                let r = fdist2(v, &m) * penalty;
+                if r < best.0 {
+                    best = if t >= 0.5 {
+                        (r, la, t, lb)
+                    } else {
+                        (r, lb, 1.0 - t, la)
+                    };
+                }
+            };
             for a in 0..n {
                 for b in a + 1..n {
-                    let (ca, cb) = (&pal[cand[a] as usize], &pal[cand[b] as usize]);
-                    let ab: Feat = std::array::from_fn(|k| ca[k] - cb[k]);
-                    let l2: f32 = ab.iter().map(|t| t * t).sum();
-                    if l2 <= 1e-12 {
-                        continue;
-                    }
-                    let t =
-                        ((0..4).map(|k| (v[k] - cb[k]) * ab[k]).sum::<f32>() / l2).clamp(0.0, 1.0);
-                    let m: Feat = std::array::from_fn(|k| cb[k] + t * ab[k]);
-                    let r = fdist2(v, &m);
-                    if r < best.0 {
-                        best = if t >= 0.5 {
-                            (r, cand[a], t, cand[b])
-                        } else {
-                            (r, cand[b], 1.0 - t, cand[a])
-                        };
+                    try_pair(cand[a], cand[b], 1.0);
+                }
+            }
+            // A faint thin line may have no pixel nearest to its own colour within the 3×3
+            // window: try every other palette colour as partner, with a stricter fit. Only on
+            // a sharp local edge; inside a smooth ramp any colour looks like a blend of two bands.
+            let sharp = (0..9).any(|k| {
+                let (xx, yy) = (x as i32 + k % 3 - 1, y as i32 + k / 3 - 1);
+                xx >= 0
+                    && yy >= 0
+                    && xx < w as i32
+                    && yy < h as i32
+                    && fdist2(v, &f[yy as usize * w + xx as usize]) > sharp2
+            });
+            if sharp {
+                for k in 0..pal.len() as u16 {
+                    if !cand[..n].contains(&k) {
+                        try_pair(lab, k, 3.0);
                     }
                 }
             }
@@ -567,6 +589,33 @@ mod tests {
         assert_eq!(s.label[2], 1);
         assert_eq!(s.partner[2], 0);
         assert!((s.own[2] - 0.7).abs() < 1e-4);
+    }
+
+    /// A faint line split over two rows has no pixel nearest to black: it must still be found.
+    #[test]
+    fn faint_split_line_survives() {
+        let (w, h) = (30, 9);
+        let (white, black) = ([1.0, 0.0, 0.0, 1.0], [0.17, 0.0, 0.0, 1.0]);
+        let grey: Feat = std::array::from_fn(|k| white[k] + 0.35 * (black[k] - white[k]));
+        let mut f = vec![white; w * h];
+        for x in 0..w {
+            f[3 * w + x] = grey;
+            f[4 * w + x] = grey;
+        }
+        let s = segment(
+            &f,
+            w,
+            h,
+            &[white, black],
+            &SegOpts {
+                lambda: 0.0,
+                tau: 0.04,
+                min_area: 1,
+            },
+        );
+        for x in 0..w {
+            assert!((3..=4).any(|y| s.label[y * w + x] == 1), "gap at x={x}");
+        }
     }
 
     #[test]
