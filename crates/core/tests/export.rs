@@ -1,0 +1,263 @@
+use kurbo::{BezPath, Circle, Rect, Shape as _};
+use std::io::Cursor;
+use vectorr_core::{
+    ExportOptions, Format, Paint, Shape, Stop, Stroke, VectorDoc, export, export_split,
+};
+
+fn doc() -> VectorDoc {
+    let rect = Rect::new(10.0, 10.0, 60.0, 40.0).to_path(0.1);
+    // Ring: outer circle plus an opposite-wound hole.
+    let mut ring = Circle::new((100.0, 60.0), 30.0).to_path(0.1);
+    let mut hole = Circle::new((100.0, 60.0), 12.0).to_path(0.1);
+    hole = BezPath::from_vec(hole.reverse_subpaths().elements().to_vec());
+    ring.extend(hole);
+    let grad = Rect::new(10.0, 70.0, 70.0, 110.0).to_path(0.1);
+    let mut open = BezPath::new();
+    open.move_to((80.0, 100.0));
+    open.curve_to((90.0, 80.0), (110.0, 120.0), (130.0, 100.0));
+    let mut d = VectorDoc {
+        w: 140,
+        h: 120,
+        shapes: vec![
+            Shape {
+                path: rect,
+                fill: Some(Paint::Solid([200, 30, 30, 255])),
+                stroke: None,
+            },
+            Shape {
+                path: ring,
+                fill: Some(Paint::Solid([30, 90, 200, 128])),
+                stroke: None,
+            },
+            Shape {
+                path: grad,
+                fill: Some(Paint::Linear {
+                    p0: (10.0, 70.0).into(),
+                    p1: (70.0, 110.0).into(),
+                    stops: vec![
+                        Stop {
+                            offset: 0.0,
+                            color: [255, 255, 0, 255],
+                        },
+                        Stop {
+                            offset: 0.5,
+                            color: [0, 200, 0, 255],
+                        },
+                        Stop {
+                            offset: 1.0,
+                            color: [0, 0, 0, 255],
+                        },
+                    ],
+                }),
+                stroke: None,
+            },
+            Shape {
+                path: open,
+                fill: None,
+                stroke: Some(Stroke {
+                    width: 3.0,
+                    color: [10, 10, 10, 255],
+                }),
+            },
+        ],
+        palette: vec![[200, 30, 30, 255]],
+        ..Default::default()
+    };
+    d.refresh_stats();
+    d
+}
+
+fn opts(scale: f64) -> ExportOptions {
+    ExportOptions {
+        scale,
+        ..Default::default()
+    }
+}
+
+fn text(f: Format) -> String {
+    String::from_utf8(export(&doc(), f, &opts(1.0)).unwrap()).unwrap()
+}
+
+#[test]
+fn svg_parses_and_scales() {
+    let bytes = export(&doc(), Format::Svg, &opts(2.0)).unwrap();
+    let tree = resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default()).unwrap();
+    assert_eq!((tree.size().width(), tree.size().height()), (280.0, 240.0));
+    let compact = export(&doc(), Format::SvgCompact, &opts(1.0)).unwrap();
+    assert!(resvg::usvg::Tree::from_data(&compact, &resvg::usvg::Options::default()).is_ok());
+    assert!(compact.len() < export(&doc(), Format::Svg, &opts(1.0)).unwrap().len());
+}
+
+#[test]
+fn pdf_has_one_page_with_exact_media_box() {
+    for f in [Format::Pdf, Format::Ai] {
+        let bytes = export(&doc(), f, &opts(1.5)).unwrap();
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        let pages = pdf.get_pages();
+        assert_eq!(pages.len(), 1);
+        let page = pdf.get_dictionary(*pages.values().next().unwrap()).unwrap();
+        let mb: Vec<f32> = page
+            .get(b"MediaBox")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o.as_float().unwrap())
+            .collect();
+        assert_eq!(mb, vec![0.0, 0.0, 210.0, 180.0]);
+        // Gradient + alpha resources and a decodable content stream.
+        let content = pdf.get_page_content(*pages.values().next().unwrap());
+        let c = String::from_utf8_lossy(&content);
+        assert!(
+            c.contains("W\n") && c.contains("n\n/Sh0 sh") && c.contains("/GS0 gs"),
+            "{c}"
+        );
+        let raw = String::from_utf8_lossy(&bytes);
+        assert!(raw.contains("/ShadingType 2") && raw.contains("/FunctionType 3"));
+    }
+}
+
+#[test]
+fn eps_structure() {
+    let s = text(Format::Eps);
+    assert!(s.starts_with("%!PS-Adobe-3.0 EPSF-3.0\n"));
+    assert!(s.contains("%%BoundingBox: 0 0 140 120"));
+    assert!(s.contains("%%HiResBoundingBox: 0 0 140 120"));
+    assert!(s.contains("shfill") && s.contains("fill\n") && s.contains("curveto"));
+    assert!(s.trim_end().ends_with("%%EOF"));
+}
+
+#[test]
+fn dxf_layers_and_entities() {
+    let s = text(Format::Dxf);
+    assert!(s.starts_with("0\nSECTION\n"));
+    assert!(s.trim_end().ends_with("0\nEOF"));
+    let d = dxf::Drawing::load(&mut Cursor::new(s.as_bytes())).unwrap();
+    let layers: Vec<String> = d
+        .layers()
+        .map(|l| l.name.clone())
+        .filter(|n| n.starts_with("C_"))
+        .collect();
+    assert_eq!(layers.len(), 4, "{layers:?}");
+    assert!(layers.contains(&"C_c81e1e".to_string()));
+    let polylines = d
+        .entities()
+        .filter(|e| matches!(e.specific, dxf::entities::EntityType::Polyline(_)))
+        .count();
+    // rect + ring (2 loops) + gradient rect + open curve
+    assert_eq!(polylines, 5);
+    // Y axis flipped, millimetres: the rect's top-left (10, 10) is at y = (120 - 10) px.
+    assert!(s.contains(&format!("{}\n", 10.0 * 0.264_583_3)[..5]));
+
+    let l = text(Format::DxfLines);
+    let d = dxf::Drawing::load(&mut Cursor::new(l.as_bytes())).unwrap();
+    let lines = d
+        .entities()
+        .filter(|e| matches!(e.specific, dxf::entities::EntityType::Line(_)))
+        .count();
+    assert!(lines > 20);
+    assert!(
+        !d.entities()
+            .any(|e| matches!(e.specific, dxf::entities::EntityType::Polyline(_)))
+    );
+}
+
+#[test]
+fn emf_records_are_consistent() {
+    let b = export(&doc(), Format::Emf, &opts(1.0)).unwrap();
+    let u = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    assert_eq!(u(0), 1);
+    assert_eq!(u(40), 0x464D_4520);
+    assert_eq!(u(48) as usize, b.len());
+    let mut off = 0;
+    let (mut n, mut last) = (0, 0);
+    while off < b.len() {
+        let size = u(off + 4) as usize;
+        assert!(size >= 8 && size.is_multiple_of(4) && off + size <= b.len());
+        last = u(off);
+        off += size;
+        n += 1;
+    }
+    assert_eq!(off, b.len());
+    assert_eq!(n, u(52));
+    assert_eq!(last, 14, "ends with EMR_EOF");
+}
+
+#[test]
+fn plotter_formats() {
+    let h = text(Format::Hpgl);
+    assert!(h.starts_with("IN;\n"));
+    assert!(h.contains("SP1;") && h.contains("SP4;") && h.contains("PD") && h.contains("PU"));
+    // y up: the rect's top edge (y = 10 px of 120) is near the top of the plot.
+    assert!(h.contains(&format!(
+        "{}",
+        (110.0f64 * 0.264_583_3 * 40.0).round() as i64
+    )));
+
+    let g = text(Format::Gcode);
+    assert!(g.starts_with("G21 G90\n"));
+    assert!(g.contains("M3 S1000") && g.contains("M5") && g.contains("G0 X") && g.contains("G1 X"));
+    assert!(g.contains("F1000") && g.contains("F3000"));
+}
+
+#[test]
+fn images_have_the_right_size() {
+    for (f, alpha) in [
+        (Format::Png, true),
+        (Format::Jpg, false),
+        (Format::Webp, true),
+        (Format::Tiff, true),
+        (Format::Bmp, true),
+    ] {
+        let b = export(&doc(), f, &opts(2.0)).unwrap();
+        let im = image::load_from_memory(&b).unwrap();
+        assert_eq!((im.width(), im.height()), (280, 240), "{f:?}");
+        let px = im.to_rgba8();
+        // Corner is outside every shape: transparent, or white for JPEG.
+        let c = px.get_pixel(0, 239);
+        if alpha {
+            assert_eq!(c[3], 0, "{f:?}");
+        } else {
+            assert!(c[0] > 240 && c[1] > 240 && c[2] > 240);
+        }
+        // Inside the red rectangle.
+        let r = px.get_pixel(60, 60);
+        assert!(r[0] > 150 && r[1] < 90, "{f:?} {r:?}");
+    }
+    let o = ExportOptions {
+        background: Some([0, 0, 255, 255]),
+        ..Default::default()
+    };
+    let b = export(&doc(), Format::Png, &o).unwrap();
+    let im = image::load_from_memory(&b).unwrap().to_rgba8();
+    assert_eq!(im.get_pixel(0, 119).0, [0, 0, 255, 255]);
+}
+
+#[test]
+fn split_gives_one_file_per_colour() {
+    let parts = export_split(&doc(), Format::Svg, &opts(1.0)).unwrap();
+    let names: Vec<&str> = parts.iter().map(|p| p.0.as_str()).collect();
+    assert_eq!(names.len(), 4);
+    assert!(names.contains(&"couleur-c81e1e"));
+    assert!(names.contains(&"couleur-1e5ac8"));
+    assert!(names.contains(&"couleur-0a0a0a"));
+    for (_, b) in &parts {
+        let t = resvg::usvg::Tree::from_data(b, &resvg::usvg::Options::default()).unwrap();
+        assert_eq!(t.size().width(), 140.0);
+    }
+    let red = &parts.iter().find(|p| p.0 == "couleur-c81e1e").unwrap().1;
+    assert_eq!(String::from_utf8_lossy(red).matches("<path").count(), 1);
+}
+
+#[test]
+fn bad_scale_is_an_error() {
+    assert!(export(&doc(), Format::Pdf, &opts(0.0)).is_err());
+    assert!(export(&doc(), Format::Png, &opts(f64::NAN)).is_err());
+}
+
+#[test]
+fn format_metadata() {
+    assert_eq!(Format::Hpgl.extension(), "plt");
+    assert!(Format::Eps.is_vector() && !Format::Png.is_vector());
+    assert_eq!(Format::Svg.mime(), "image/svg+xml");
+}

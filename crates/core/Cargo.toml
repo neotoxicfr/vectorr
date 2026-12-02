@@ -10,10 +10,13 @@ rust-version.workspace = true
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "tga", "pnm", "ico", "qoi", "rayon"] }
 kurbo = "0.13.1"
+pdf-writer = "0.15.0"
 rayon = "1.12.0"
 thiserror = "2.0.21"
 tiny-skia = "0.12.0"
 
 [dev-dependencies]
+dxf = "0.6.2"
+lopdf = "0.47.0"
 resvg = "0.50.0"
 vtracer = "1.0.0"
