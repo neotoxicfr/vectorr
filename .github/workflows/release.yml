@@ -100,7 +100,7 @@ jobs:
           # Written once by the last job: parallel jobs would overwrite each other's entries.
           uploadUpdaterJson: false
           uploadPlainBinary: ${{ matrix.portable == true }}
-          releaseAssetNamePattern: ${{ matrix.portable && '[name]_[version]_x64_portable[ext]' || '' }}
+          releaseAssetNamePattern: ${{ matrix.portable && 'Vectorr_[version]_x64_portable[ext]' || '' }}
 
   updater:
     needs: [draft, installers]
