@@ -79,9 +79,10 @@ The interface follows the system language (English or French) and theme (light o
 The same interface in a browser:
 
 ```sh
-docker build -t vectorr .
-docker run -d -p 8080:8080 --memory 4g --name vectorr vectorr
+docker run -d -p 8080:8080 --memory 4g --name vectorr ghcr.io/neotoxicfr/vectorr:0.1.0
 ```
+
+To build the image yourself: `docker build -t vectorr .` at the root of the repository.
 
 Then open http://localhost:8080. Each browser tab works on its own image; nothing is kept on
 disk. There is no login: if the server is reachable from outside, put it behind a reverse
