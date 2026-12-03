@@ -31,10 +31,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -eu
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "$TAG" --notes ""
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" \
-            --jq ".[] | select(.tag_name == \"$TAG\") | .id")
+          # The id comes from the creation itself: the release list lags behind a new draft.
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$TAG" -f name="$TAG" \
+            -f body="" -F draft=true --jq .id)
+          [ -n "$id" ] || { echo "no release id" >&2; exit 1; }
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
   installers:
